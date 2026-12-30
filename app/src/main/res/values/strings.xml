@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">Cebimde Hesap</string>
+    <string name="app_tagline">Akıllı Kişisel Finans, Borç ve Bütçe Asistanı</string>
+    <string name="sign_in_google">Google ile Giriş Yap</string>
+    <string name="sign_out">Çıkış Yap</string>
+    <string name="tab_summary">Özet</string>
+    <string name="tab_expense_debt">Gider/Borç</string>
+    <string name="tab_income_budget">Gelir/Bütçe</string>
+    <string name="tab_report_ai">Rapor/YZ</string>
+    <string name="tab_account">Hesap</string>
+    <string name="widget_summary_desc">Net varlık, gelir, gider ve borç özetinizi ana ekranda görüntüleyin.</string>
+</resources>

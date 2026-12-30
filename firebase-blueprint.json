@@ -1,0 +1,241 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile, employment, salary schedule, and raise configuration",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "workplace": { "type": "string" },
+        "jobTitle": { "type": "string" },
+        "hireDateEpoch": { "type": "integer" },
+        "currentSalary": { "type": "number" },
+        "salaryCurrency": { "type": "string" },
+        "salaryPayDay": { "type": "integer" },
+        "salaryAccountId": { "type": "string" },
+        "raiseMonth": { "type": "integer" },
+        "raiseDay": { "type": "integer" },
+        "autoTransferTargetId": { "type": "string" },
+        "autoTransferAmount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["userId", "displayName", "email", "createdAt", "updatedAt"]
+    },
+    "BankAccount": {
+      "title": "BankAccount",
+      "description": "Bank accounts (vadesiz, vadeli, esnek, doviz/emtia, yatirim) and credit cards",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "bankName": { "type": "string" },
+        "accountName": { "type": "string" },
+        "accountType": { "type": "string", "enum": ["VADESIZ", "VADELI", "KREDI_KARTI", "DOVIZ_EMTIA", "YATIRIM"] },
+        "currency": { "type": "string" },
+        "balance": { "type": "number" },
+        "flexLimit": { "type": "number" },
+        "creditLimit": { "type": "number" },
+        "currentDebt": { "type": "number" },
+        "last4Digits": { "type": "string" },
+        "statementDay": { "type": "integer" },
+        "dueDay": { "type": "integer" },
+        "interestRate": { "type": "number" },
+        "termDays": { "type": "integer" },
+        "maturityDateEpoch": { "type": "integer" },
+        "entryRate": { "type": "number" },
+        "salaryAccount": { "type": "boolean" },
+        "disabled": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "bankName", "accountName", "accountType", "currency", "balance", "flexLimit", "creditLimit", "currentDebt", "salaryAccount", "archived", "deleted", "createdAt", "updatedAt"]
+    },
+    "FinanceTransaction": {
+      "title": "FinanceTransaction",
+      "description": "Expenses, incomes, transfers, receipts, utility metrics, and VAT tracking",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "kind": { "type": "string", "enum": ["EXPENSE", "INCOME", "TRANSFER"] },
+        "regular": { "type": "boolean" },
+        "title": { "type": "string" },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "amountTry": { "type": "number" },
+        "vatRate": { "type": "number" },
+        "vatAmount": { "type": "number" },
+        "accountId": { "type": "string" },
+        "targetAccountId": { "type": "string" },
+        "cardLast4": { "type": "string" },
+        "familyMember": { "type": "string" },
+        "recipient": { "type": "string" },
+        "invoiceNo": { "type": "string" },
+        "utilityProvider": { "type": "string" },
+        "consumptionAmount": { "type": "number" },
+        "consumptionUnit": { "type": "string" },
+        "readingDays": { "type": "integer" },
+        "tenantName": { "type": "string" },
+        "rentRaiseMonth": { "type": "integer" },
+        "rentRaiseDay": { "type": "integer" },
+        "lastRaiseAppliedYear": { "type": "integer" },
+        "receiptHash": { "type": "string" },
+        "invoiceDateEpoch": { "type": "integer" },
+        "paymentDateEpoch": { "type": "integer" },
+        "dueDay": { "type": "integer" },
+        "variableBill": { "type": "boolean" },
+        "autoPay": { "type": "boolean" },
+        "isPaid": { "type": "boolean" },
+        "contractEnded": { "type": "boolean" },
+        "contractEndedAtEpoch": { "type": "integer" },
+        "notes": { "type": "string" },
+        "hidden": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "aiFlagged": { "type": "boolean" },
+        "aiSuggestion": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "kind", "regular", "title", "category", "amount", "currency", "amountTry", "vatRate", "vatAmount", "paymentDateEpoch", "variableBill", "autoPay", "hidden", "archived", "deleted", "aiFlagged", "createdAt", "updatedAt"]
+    },
+    "DebtRecord": {
+      "title": "DebtRecord",
+      "description": "Borrowed debts, lent receivables, and bank credit loans",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "direction": { "type": "string", "enum": ["BORROWED", "LENT", "LOAN"] },
+        "regular": { "type": "boolean" },
+        "title": { "type": "string" },
+        "personOrBank": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "currency": { "type": "string" },
+        "originalAmount": { "type": "number" },
+        "remainingAmount": { "type": "number" },
+        "rateAtBorrowDate": { "type": "number" },
+        "borrowDateEpoch": { "type": "integer" },
+        "dueDateEpoch": { "type": "integer" },
+        "reminderDaysBefore": { "type": "integer" },
+        "notificationEnabled": { "type": "boolean" },
+        "interestRate": { "type": "number" },
+        "deductionFee": { "type": "number" },
+        "totalRepayment": { "type": "number" },
+        "installmentCount": { "type": "integer" },
+        "paidInstallments": { "type": "integer" },
+        "installmentAmount": { "type": "number" },
+        "autoPayAccountId": { "type": "string" },
+        "familyMember": { "type": "string" },
+        "notes": { "type": "string" },
+        "hidden": { "type": "boolean" },
+        "archived": { "type": "boolean" },
+        "deleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "direction", "regular", "title", "personOrBank", "currency", "originalAmount", "remainingAmount", "rateAtBorrowDate", "borrowDateEpoch", "hidden", "archived", "deleted", "createdAt", "updatedAt"]
+    },
+    "ReminderItem": {
+      "title": "ReminderItem",
+      "description": "Payment, credit card, maturity, salary, auto-transfer, and AI anomaly reminders",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "reminderType": { "type": "string", "enum": ["PAYMENT", "CARD_DUE", "MATURITY", "RATE_STALE", "SALARY_CHECK", "AUTO_TRANSFER", "RAISE_CHECK", "AI_ANOMALY"] },
+        "relatedId": { "type": "string" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string" },
+        "dueDateEpoch": { "type": "integer" },
+        "read": { "type": "boolean" },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "reminderType", "dueDateEpoch", "read", "resolved", "createdAt", "updatedAt"]
+    },
+    "SalaryHistoryEntry": {
+      "title": "SalaryHistoryEntry",
+      "description": "Historical and raise-period salary entries with TL and USD comparisons",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "periodLabel": { "type": "string" },
+        "amountTry": { "type": "number" },
+        "usdRate": { "type": "number" },
+        "amountUsd": { "type": "number" },
+        "raisePercentTry": { "type": "number" },
+        "raisePercentUsd": { "type": "number" },
+        "effectiveDateEpoch": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "periodLabel", "amountTry", "usdRate", "amountUsd", "raisePercentTry", "raisePercentUsd", "effectiveDateEpoch", "createdAt", "updatedAt"]
+    },
+    "FamilyMember": {
+      "title": "FamilyMember",
+      "description": "Family members associated with incomes and expenses",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "relation": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "relation", "createdAt", "updatedAt"]
+    },
+    "AppPrefsBackup": {
+      "title": "AppPrefsBackup",
+      "description": "Cloud-synced user preferences, pins, locks, card ordering, categories, virtual cards, budget limits, and bug notes",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "schemaVersion": { "type": "integer" },
+        "payloadJson": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "schemaVersion", "payloadJson", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile, employment, and salary schedule document"
+    },
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/BankAccount" },
+      "description": "User bank accounts, savings, investments, and credit cards"
+    },
+    "/users/{userId}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/FinanceTransaction" },
+      "description": "User expenses, incomes, transfers, and scanned receipts"
+    },
+    "/users/{userId}/debts/{debtId}": {
+      "schema": { "$ref": "#/entities/DebtRecord" },
+      "description": "User borrowed debts, lent receivables, and bank loans"
+    },
+    "/users/{userId}/reminders/{reminderId}": {
+      "schema": { "$ref": "#/entities/ReminderItem" },
+      "description": "User reminders and AI alerts"
+    },
+    "/users/{userId}/salaryHistory/{entryId}": {
+      "schema": { "$ref": "#/entities/SalaryHistoryEntry" },
+      "description": "User salary history and raise periods"
+    },
+    "/users/{userId}/familyMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/FamilyMember" },
+      "description": "Family members for tagged incomes and expenses"
+    },
+    "/users/{userId}/appPrefs/{prefId}": {
+      "schema": { "$ref": "#/entities/AppPrefsBackup" },
+      "description": "Cloud-synced app preferences, pinned items, locked items, and layout customizations"
+    }
+  }
+}

@@ -1,0 +1,372 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptString(data, key, maxLen) {
+      let v = data.get(key, '');
+      return v is string && v.size() <= maxLen;
+    }
+
+    function isOptNumber(data, key, minVal) {
+      let v = data.get(key, minVal);
+      return v is number && v >= minVal;
+    }
+
+    function isOptIntRange(data, key, minVal, maxVal) {
+      let v = data.get(key, minVal);
+      return v is int && v >= minVal && v <= maxVal;
+    }
+
+    function isOptBool(data, key) {
+      return data.get(key, false) is bool;
+    }
+
+    function hasValidTimestamps(data, isCreate) {
+      return data.createdAt is timestamp &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time &&
+             (isCreate ? data.createdAt <= request.time : data.createdAt == existing().createdAt);
+    }
+
+    // Entity validation helpers
+    function isValidUserProfile(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.displayName is string && data.displayName.size() <= 120 &&
+             data.email is string && data.email.size() <= 160 &&
+             isOptString(data, 'workplace', 120) &&
+             isOptString(data, 'jobTitle', 120) &&
+             isOptNumber(data, 'hireDateEpoch', 0) &&
+             isOptNumber(data, 'currentSalary', 0) &&
+             isOptString(data, 'salaryCurrency', 12) &&
+             isOptIntRange(data, 'salaryPayDay', 1, 31) &&
+              isOptIntRange(data, 'salaryPayHour', 0, 23) &&
+              isOptIntRange(data, 'salaryPayMinute', 0, 59) &&
+              isOptBool(data, 'salaryPaidNextMonth') &&
+             isOptString(data, 'salaryAccountId', 128) &&
+             isOptIntRange(data, 'raiseMonth', 1, 12) &&
+             isOptIntRange(data, 'raiseDay', 1, 31) &&
+             isOptString(data, 'autoTransferTargetId', 128) &&
+             isOptNumber(data, 'autoTransferAmount', 0) &&
+             isOptBool(data, 'careerLocked');
+    }
+
+    function isValidBankAccount(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.bankName is string && data.bankName.size() >= 1 && data.bankName.size() <= 80 &&
+             data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 80 &&
+             data.accountType in ['VADESIZ', 'VADELI', 'KREDI_KARTI', 'DOVIZ_EMTIA', 'YATIRIM'] &&
+             data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16 &&
+             (data.balance is int || data.balance is float) &&
+             (data.flexLimit is int || data.flexLimit is float) && data.flexLimit >= 0 &&
+             isOptNumber(data, 'flexDebt', 0) &&
+             isOptIntRange(data, 'flexStatementDay', 0, 31) &&
+             (data.creditLimit is int || data.creditLimit is float) && data.creditLimit >= 0 &&
+             (data.currentDebt is int || data.currentDebt is float) && data.currentDebt >= 0 &&
+             isOptString(data, 'last4Digits', 4) &&
+             isOptIntRange(data, 'statementDay', 0, 31) &&
+             isOptIntRange(data, 'dueDay', 0, 31) &&
+             isOptNumber(data, 'interestRate', 0) &&
+              isOptIntRange(data, 'termDays', 0, 36500) &&
+              isOptNumber(data, 'maturityDateEpoch', 0) &&
+              isOptNumber(data, 'entryRate', 0) &&
+              data.salaryAccount is bool &&
+              (!( 'sortOrder' in data ) || data.sortOrder is int) &&
+              isOptBool(data, 'requireAuthToView') &&
+              isOptBool(data, 'disabled') &&
+              data.archived is bool &&
+              data.deleted is bool &&
+              isOptNumber(data, 'archivedAtEpoch', 0) &&
+              isOptNumber(data, 'deletedAtEpoch', 0);
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.kind in ['EXPENSE', 'INCOME', 'TRANSFER'] &&
+             data.regular is bool &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.amount is number && data.amount >= 0 &&
+             data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16 &&
+             data.amountTry is number && data.amountTry >= 0 &&
+             data.vatRate is number && data.vatRate >= 0 && data.vatRate <= 100 &&
+             data.vatAmount is number && data.vatAmount >= 0 &&
+             isOptString(data, 'accountId', 128) &&
+             isOptString(data, 'targetAccountId', 128) &&
+             isOptString(data, 'cardLast4', 4) &&
+             isOptString(data, 'familyMember', 80) &&
+             isOptString(data, 'recipient', 80) &&
+             isOptString(data, 'invoiceNo', 64) &&
+             isOptString(data, 'invoiceTime', 16) &&
+             isOptString(data, 'contractNo', 64) &&
+             isOptString(data, 'installationNo', 64) &&
+             isOptString(data, 'utilityProvider', 80) &&
+             isOptNumber(data, 'consumptionAmount', 0) &&
+             isOptString(data, 'consumptionUnit', 16) &&
+             isOptIntRange(data, 'readingDays', 0, 366) &&
+             isOptString(data, 'tenantName', 100) &&
+             isOptIntRange(data, 'rentRaiseMonth', 1, 12) &&
+             isOptIntRange(data, 'rentRaiseDay', 1, 31) &&
+             isOptIntRange(data, 'lastRaiseAppliedYear', 2000, 2100) &&
+             isOptString(data, 'receiptHash', 128) &&
+             isOptNumber(data, 'invoiceDateEpoch', 0) &&
+             isOptNumber(data, 'recordDateEpoch', 0) &&
+             data.paymentDateEpoch is int && data.paymentDateEpoch >= 0 &&
+             isOptIntRange(data, 'dueDay', 0, 31) &&
+             isOptNumber(data, 'reminderEpoch', 0) &&
+             (!( 'sortOrder' in data ) || data.sortOrder is int) &&
+             data.variableBill is bool &&
+             data.autoPay is bool &&
+             isOptBool(data, 'isPaid') &&
+             isOptBool(data, 'contractEnded') &&
+             isOptNumber(data, 'contractEndedAtEpoch', 0) &&
+             isOptString(data, 'notes', 300) &&
+             isOptString(data, 'lineItemsJson', 24000) &&
+             data.hidden is bool &&
+             data.archived is bool &&
+             data.deleted is bool &&
+             isOptNumber(data, 'archivedAtEpoch', 0) &&
+             isOptNumber(data, 'deletedAtEpoch', 0) &&
+             data.aiFlagged is bool &&
+             isOptString(data, 'aiSuggestion', 300);
+    }
+
+    function isValidDebtRecord(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.direction in ['BORROWED', 'LENT', 'LOAN'] &&
+             data.regular is bool &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.personOrBank is string && data.personOrBank.size() >= 1 && data.personOrBank.size() <= 100 &&
+             isOptString(data, 'contactPhone', 32) &&
+             data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16 &&
+             (data.originalAmount is int || data.originalAmount is float) && data.originalAmount >= 0 &&
+             (data.remainingAmount is int || data.remainingAmount is float) && data.remainingAmount >= 0 &&
+             (data.rateAtBorrowDate is int || data.rateAtBorrowDate is float) && data.rateAtBorrowDate > 0 &&
+             data.borrowDateEpoch is int && data.borrowDateEpoch >= 0 &&
+             isOptNumber(data, 'dueDateEpoch', 0) &&
+             isOptNumber(data, 'finalDueDateEpoch', 0) &&
+             isOptIntRange(data, 'reminderDaysBefore', 0, 30) &&
+             isOptBool(data, 'notificationEnabled') &&
+             isOptNumber(data, 'interestRate', 0) &&
+             isOptNumber(data, 'deductionFee', 0) &&
+             isOptNumber(data, 'totalRepayment', 0) &&
+             isOptNumber(data, 'savingsGoalTry', 0) &&
+             isOptIntRange(data, 'installmentCount', 0, 1200) &&
+             isOptIntRange(data, 'paidInstallments', 0, 1200) &&
+             isOptNumber(data, 'installmentAmount', 0) &&
+             isOptString(data, 'autoPayAccountId', 128) &&
+             isOptString(data, 'familyMember', 80) &&
+             isOptString(data, 'notes', 300) &&
+             (!( 'sortOrder' in data ) || data.sortOrder is int) &&
+             data.hidden is bool &&
+             data.archived is bool &&
+             data.deleted is bool &&
+             isOptNumber(data, 'archivedAtEpoch', 0) &&
+             isOptNumber(data, 'deletedAtEpoch', 0);
+    }
+
+    function isValidReminder(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 400 &&
+             data.reminderType in ['PAYMENT', 'CARD_DUE', 'MATURITY', 'RATE_STALE', 'SALARY_CHECK', 'AUTO_TRANSFER', 'RAISE_CHECK', 'AI_ANOMALY'] &&
+             isOptString(data, 'relatedId', 128) &&
+             isOptNumber(data, 'amount', 0) &&
+             isOptString(data, 'currency', 16) &&
+             data.dueDateEpoch is int && data.dueDateEpoch >= 0 &&
+             data.read is bool &&
+             data.resolved is bool;
+    }
+
+    function isValidSalaryEntry(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80 &&
+             (data.amountTry is int || data.amountTry is float) && data.amountTry >= 0 &&
+             (data.usdRate is int || data.usdRate is float) && data.usdRate > 0 &&
+             (data.amountUsd is int || data.amountUsd is float) && data.amountUsd >= 0 &&
+             (data.raisePercentTry is int || data.raisePercentTry is float) &&
+             (data.raisePercentUsd is int || data.raisePercentUsd is float) &&
+             data.effectiveDateEpoch is int && data.effectiveDateEpoch >= 0;
+    }
+
+    function isValidFamilyMember(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.relation is string && data.relation.size() >= 1 && data.relation.size() <= 40;
+    }
+
+    function isValidAppPrefs(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 10 &&
+             data.payloadJson is string && data.payloadJson.size() >= 2 && data.payloadJson.size() <= 500000;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'workplace', 'jobTitle', 'hireDateEpoch', 'currentSalary', 'salaryCurrency', 'salaryPayDay', 'salaryPayHour', 'salaryPayMinute', 'salaryPaidNextMonth', 'salaryAccountId', 'raiseMonth', 'raiseDay', 'autoTransferTargetId', 'autoTransferAmount', 'careerLocked', 'createdAt', 'updatedAt']) &&
+                       hasValidTimestamps(incoming(), true) &&
+                       isValidUserProfile(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().userId == existing().userId &&
+                       hasValidTimestamps(incoming(), false) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'workplace', 'jobTitle', 'hireDateEpoch', 'currentSalary', 'salaryCurrency', 'salaryPayDay', 'salaryPayHour', 'salaryPayMinute', 'salaryPaidNextMonth', 'salaryAccountId', 'raiseMonth', 'raiseDay', 'autoTransferTargetId', 'autoTransferAmount', 'careerLocked', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /accounts/{accountId} {
+        allow get: if isOwner(userId) && isValidId(accountId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(accountId) &&
+                         incoming().keys().hasAll(['userId', 'bankName', 'accountName', 'accountType', 'currency', 'balance', 'flexLimit', 'creditLimit', 'currentDebt', 'salaryAccount', 'archived', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'bankName', 'accountName', 'accountType', 'currency', 'balance', 'flexLimit', 'flexDebt', 'flexStatementDay', 'creditLimit', 'currentDebt', 'last4Digits', 'statementDay', 'dueDay', 'interestRate', 'termDays', 'maturityDateEpoch', 'entryRate', 'salaryAccount', 'sortOrder', 'requireAuthToView', 'disabled', 'archived', 'deleted', 'archivedAtEpoch', 'deletedAtEpoch', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(incoming(), true) &&
+                         isValidBankAccount(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(accountId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         isValidBankAccount(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['bankName', 'accountName', 'accountType', 'currency', 'balance', 'flexLimit', 'flexDebt', 'flexStatementDay', 'creditLimit', 'currentDebt', 'last4Digits', 'statementDay', 'dueDay', 'interestRate', 'termDays', 'maturityDateEpoch', 'entryRate', 'salaryAccount', 'sortOrder', 'requireAuthToView', 'disabled', 'archived', 'deleted', 'archivedAtEpoch', 'deletedAtEpoch', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(accountId);
+      }
+
+      match /transactions/{txId} {
+        allow get: if isOwner(userId) && isValidId(txId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(txId) &&
+                         request.resource.data.keys().hasAll(['userId', 'kind', 'regular', 'title', 'category', 'amount', 'currency', 'amountTry', 'vatRate', 'vatAmount', 'paymentDateEpoch', 'variableBill', 'autoPay', 'hidden', 'archived', 'deleted', 'aiFlagged', 'createdAt', 'updatedAt']) &&
+                         request.resource.data.keys().hasOnly(['userId', 'kind', 'regular', 'title', 'category', 'amount', 'currency', 'amountTry', 'vatRate', 'vatAmount', 'accountId', 'targetAccountId', 'cardLast4', 'familyMember', 'recipient', 'invoiceNo', 'invoiceTime', 'contractNo', 'installationNo', 'utilityProvider', 'consumptionAmount', 'consumptionUnit', 'readingDays', 'tenantName', 'rentRaiseMonth', 'rentRaiseDay', 'lastRaiseAppliedYear', 'receiptHash', 'invoiceDateEpoch', 'recordDateEpoch', 'paymentDateEpoch', 'dueDay', 'reminderEpoch', 'sortOrder', 'variableBill', 'autoPay', 'isPaid', 'contractEnded', 'contractEndedAtEpoch', 'notes', 'lineItemsJson', 'hidden', 'archived', 'deleted', 'archivedAtEpoch', 'deletedAtEpoch', 'aiFlagged', 'aiSuggestion', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(request.resource.data, true) &&
+                         isValidTransaction(request.resource.data, userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(txId) &&
+                         request.resource.data.userId == resource.data.userId &&
+                         hasValidTimestamps(request.resource.data, false) &&
+                         isValidTransaction(request.resource.data, userId) &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['kind', 'regular', 'title', 'category', 'amount', 'currency', 'amountTry', 'vatRate', 'vatAmount', 'accountId', 'targetAccountId', 'cardLast4', 'familyMember', 'recipient', 'invoiceNo', 'invoiceTime', 'contractNo', 'installationNo', 'utilityProvider', 'consumptionAmount', 'consumptionUnit', 'readingDays', 'tenantName', 'rentRaiseMonth', 'rentRaiseDay', 'lastRaiseAppliedYear', 'receiptHash', 'invoiceDateEpoch', 'recordDateEpoch', 'paymentDateEpoch', 'dueDay', 'reminderEpoch', 'sortOrder', 'variableBill', 'autoPay', 'isPaid', 'contractEnded', 'contractEndedAtEpoch', 'notes', 'lineItemsJson', 'hidden', 'archived', 'deleted', 'archivedAtEpoch', 'deletedAtEpoch', 'aiFlagged', 'aiSuggestion', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(txId);
+      }
+
+      match /debts/{debtId} {
+        allow get: if isOwner(userId) && isValidId(debtId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(debtId) &&
+                         incoming().keys().hasAll(['userId', 'direction', 'regular', 'title', 'personOrBank', 'currency', 'originalAmount', 'remainingAmount', 'rateAtBorrowDate', 'borrowDateEpoch', 'hidden', 'archived', 'deleted', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'direction', 'regular', 'title', 'personOrBank', 'contactPhone', 'currency', 'originalAmount', 'remainingAmount', 'rateAtBorrowDate', 'borrowDateEpoch', 'dueDateEpoch', 'finalDueDateEpoch', 'reminderDaysBefore', 'notificationEnabled', 'interestRate', 'deductionFee', 'totalRepayment', 'savingsGoalTry', 'installmentCount', 'paidInstallments', 'installmentAmount', 'autoPayAccountId', 'familyMember', 'notes', 'sortOrder', 'hidden', 'archived', 'deleted', 'archivedAtEpoch', 'deletedAtEpoch', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(incoming(), true) &&
+                         isValidDebtRecord(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(debtId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         isValidDebtRecord(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['direction', 'regular', 'title', 'personOrBank', 'contactPhone', 'currency', 'originalAmount', 'remainingAmount', 'rateAtBorrowDate', 'borrowDateEpoch', 'dueDateEpoch', 'finalDueDateEpoch', 'reminderDaysBefore', 'notificationEnabled', 'interestRate', 'deductionFee', 'totalRepayment', 'savingsGoalTry', 'installmentCount', 'paidInstallments', 'installmentAmount', 'autoPayAccountId', 'familyMember', 'notes', 'sortOrder', 'hidden', 'archived', 'deleted', 'archivedAtEpoch', 'deletedAtEpoch', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(debtId);
+      }
+
+      match /reminders/{reminderId} {
+        allow get: if isOwner(userId) && isValidId(reminderId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(reminderId) &&
+                         incoming().keys().hasAll(['userId', 'title', 'message', 'reminderType', 'dueDateEpoch', 'read', 'resolved', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'title', 'message', 'reminderType', 'relatedId', 'amount', 'currency', 'dueDateEpoch', 'read', 'resolved', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(incoming(), true) &&
+                         isValidReminder(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(reminderId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         isValidReminder(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'reminderType', 'relatedId', 'amount', 'currency', 'dueDateEpoch', 'read', 'resolved', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(reminderId);
+      }
+
+      match /salaryHistory/{entryId} {
+        allow get: if isOwner(userId) && isValidId(entryId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         incoming().keys().hasAll(['userId', 'periodLabel', 'amountTry', 'usdRate', 'amountUsd', 'raisePercentTry', 'raisePercentUsd', 'effectiveDateEpoch', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'periodLabel', 'amountTry', 'usdRate', 'amountUsd', 'raisePercentTry', 'raisePercentUsd', 'effectiveDateEpoch', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(incoming(), true) &&
+                         isValidSalaryEntry(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(entryId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         isValidSalaryEntry(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['periodLabel', 'amountTry', 'usdRate', 'amountUsd', 'raisePercentTry', 'raisePercentUsd', 'effectiveDateEpoch', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(entryId);
+      }
+
+      match /familyMembers/{memberId} {
+        allow get: if isOwner(userId) && isValidId(memberId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(memberId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'relation', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'relation', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(incoming(), true) &&
+                         isValidFamilyMember(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         isValidId(memberId) &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         isValidFamilyMember(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'relation', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(memberId);
+      }
+
+      match /appPrefs/{prefId} {
+        allow get: if isOwner(userId) && prefId == 'default';
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         prefId == 'default' &&
+                         incoming().keys().hasAll(['userId', 'schemaVersion', 'payloadJson', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'schemaVersion', 'payloadJson', 'createdAt', 'updatedAt']) &&
+                         hasValidTimestamps(incoming(), true) &&
+                         isValidAppPrefs(incoming(), userId);
+        allow update: if isOwner(userId) &&
+                         prefId == 'default' &&
+                         incoming().userId == existing().userId &&
+                         hasValidTimestamps(incoming(), false) &&
+                         isValidAppPrefs(incoming(), userId) &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['schemaVersion', 'payloadJson', 'updatedAt']);
+        allow delete: if isOwner(userId) && prefId == 'default';
+      }
+    }
+  }
+}

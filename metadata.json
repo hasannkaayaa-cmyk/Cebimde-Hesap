@@ -1,0 +1,6 @@
+{
+  "name": "Cebimde Hesap",
+  "description": "Kişisel bütçe, gider, borç, döviz/emtia takibi ve yapay zeka destekli finans asistanı.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
