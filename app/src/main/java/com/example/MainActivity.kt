@@ -623,6 +623,26 @@ private fun CebimdeHesapMainApp(
     var topBarHeightPx by remember { mutableIntStateOf(0) }
     var dismissedPopupAnomalyId by remember { mutableStateOf<String?>(null) }
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
+    var availableUpdateRelease by remember { mutableStateOf<com.example.data.AppReleaseInfo?>(null) }
+    var autoUpdateCheckedInSession by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isPrefsLoaded, isAppLocked, prefs.updateCheckUrl, prefs.autoCheckUpdates) {
+        if (!isPrefsLoaded || isAppLocked || autoUpdateCheckedInSession) return@LaunchedEffect
+        val targetUrl = prefs.updateCheckUrl.trim()
+        if (!prefs.autoCheckUpdates || targetUrl.isBlank()) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        if (now - prefs.lastUpdateCheckEpoch < com.example.data.AppUpdateChecker.AUTO_CHECK_INTERVAL_MS) return@LaunchedEffect
+        autoUpdateCheckedInSession = true
+        val res = com.example.data.AppUpdateChecker.checkForUpdates(
+            rawUrl = targetUrl,
+            currentVersionCode = com.example.BuildConfig.VERSION_CODE,
+            currentVersionName = com.example.BuildConfig.VERSION_NAME
+        )
+        viewModel.recordUpdateCheckTimestamp(System.currentTimeMillis())
+        if (res is com.example.data.AppUpdateCheckResult.UpdateAvailable) {
+            availableUpdateRelease = res.release
+        }
+    }
     var lastSheetOrigin by remember { mutableStateOf(Offset(0.86f, 0.78f)) }
     var lastTouchEpoch by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var lastBackgroundEpoch by remember { mutableLongStateOf(0L) }
@@ -2196,6 +2216,16 @@ private fun CebimdeHesapMainApp(
                 onPauseTimer = { viewModel.pauseBannerTimer() },
                 onResumeTimer = { viewModel.resumeBannerTimer() },
                 onDismiss = { viewModel.dismissBanner() }
+            )
+        }
+
+        // Automatic Update Available Prompt
+        availableUpdateRelease?.let { release ->
+            com.example.ui.screens.AppUpdateAvailableDialog(
+                release = release,
+                currentVersionName = com.example.BuildConfig.VERSION_NAME,
+                onDismiss = { availableUpdateRelease = null },
+                onShowMessage = { msg -> viewModel.showMessage(msg) }
             )
         }
 

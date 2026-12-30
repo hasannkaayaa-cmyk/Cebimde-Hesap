@@ -1889,11 +1889,13 @@ fun AccountSettingsScreen(
                     }
                 }
 
-                // 3.95 Uygulama Güncellemeleri (Creator Program uyumlu HTTPS sürüm kontrolü + tarayıcı bağlantısı)
+                // 3.95 Uygulama Güncellemeleri (Otomatik sürüm kontrolü + APK indir & kur)
                 AppUpdatesSettingsSubSection(
                     savedUrl = prefs.updateCheckUrl,
                     lastCheckedEpoch = prefs.lastUpdateCheckEpoch,
+                    autoCheckEnabled = prefs.autoCheckUpdates,
                     onSaveUrl = { url -> viewModel.setUpdateCheckUrl(url) },
+                    onToggleAutoCheck = { enabled -> viewModel.setAutoCheckUpdates(enabled) },
                     onCheckCompleted = { epoch -> viewModel.recordUpdateCheckTimestamp(epoch) },
                     onShowMessage = { msg -> viewModel.showMessage(msg) }
                 )

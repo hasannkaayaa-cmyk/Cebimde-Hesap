@@ -87,4 +87,42 @@ class AppUpdateCheckerTest {
         assertEquals("https://example.com/downloads/cebimde-72.apk", release.downloadUrl)
         assertTrue(AppUpdateChecker.isNewerRelease(release, currentVersionCode = 70, currentVersionName = "70.0"))
     }
+
+    @Test
+    fun isDirectApkUrl_andFormatBytes_workAsExpected() {
+        assertTrue(AppUpdateChecker.isDirectApkUrl("https://example.com/releases/cebimde.apk?token=abc"))
+        assertFalse(AppUpdateChecker.isDirectApkUrl("https://github.com/user/repo/releases"))
+        assertFalse(AppUpdateChecker.isDirectApkUrl("http://example.com/app.apk"))
+        assertEquals("512 B", AppUpdateChecker.formatBytes(512L))
+        assertEquals("1.5 MB", AppUpdateChecker.formatBytes((1.5 * 1024 * 1024).toLong()))
+    }
+
+    @Test
+    fun hasZipMagicBytes_validatesApkHeader() {
+        val valid = java.io.File.createTempFile("valid_apk_", ".apk").apply {
+            deleteOnExit()
+            writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00))
+        }
+        val invalid = java.io.File.createTempFile("invalid_apk_", ".apk").apply {
+            deleteOnExit()
+            writeText("<html>Not an APK</html>")
+        }
+        assertTrue(AppUpdateChecker.hasZipMagicBytes(valid))
+        assertFalse(AppUpdateChecker.hasZipMagicBytes(invalid))
+    }
+
+    @Test
+    fun parseReleaseManifestJson_readsOptionalSha256() {
+        val json = """
+            {
+              "versionCode": 73,
+              "versionName": "73.0",
+              "downloadUrl": "https://example.com/cebimde-73.apk",
+              "sha256": "abcdef123456"
+            }
+        """.trimIndent()
+        val release = AppUpdateChecker.parseReleaseManifestJson(json, fallbackUrl = "https://example.com/latest.json")
+        assertNotNull(release)
+        assertEquals("abcdef123456", release!!.sha256)
+    }
 }

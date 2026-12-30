@@ -139,7 +139,8 @@ data class AppPreferencesState(
     val heroBgDynamicByDebt: Boolean = true,
     val heroBgAnimated: Boolean = true,
     val updateCheckUrl: String = "",
-    val lastUpdateCheckEpoch: Long = 0L
+    val lastUpdateCheckEpoch: Long = 0L,
+    val autoCheckUpdates: Boolean = true
 ) {
     val hasPin: Boolean get() = pinHash.isNotEmpty()
     fun summaryTimeSelectionFor(boxKey: String): SummaryBoxTimeSelection =
@@ -232,6 +233,7 @@ class PreferencesRepository(private val context: Context) {
         val HERO_BG_ANIMATED = booleanPreferencesKey("hero_bg_animated")
         val UPDATE_CHECK_URL = stringPreferencesKey("update_check_url")
         val LAST_UPDATE_CHECK_EPOCH = longPreferencesKey("last_update_check_epoch")
+        val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val LAST_SYNCED_CLOUD_UID = stringPreferencesKey("last_synced_cloud_uid")
 
         val SYNCED_STRING_KEYS: List<Preferences.Key<String>> = listOf(
@@ -271,7 +273,8 @@ class PreferencesRepository(private val context: Context) {
         val SYNCED_BOOLEAN_KEYS: List<Preferences.Key<Boolean>> = listOf(
             USE_24H, AUTO_GROUP_NUMBERS, LOCK_SALARY_BIOMETRIC,
             BUDGET_ALERTS_ENABLED, SHOW_SALARY_GLOBALLY, BOTTOM_BAR_PINNED,
-            HERO_BG_DYNAMIC_BY_DEBT, HERO_BG_ANIMATED
+            HERO_BG_DYNAMIC_BY_DEBT, HERO_BG_ANIMATED,
+            AUTO_CHECK_UPDATES
         ).sortedBy { it.name }
     }
 
@@ -372,7 +375,8 @@ class PreferencesRepository(private val context: Context) {
             heroBgDynamicByDebt = prefs[Keys.HERO_BG_DYNAMIC_BY_DEBT] ?: true,
             heroBgAnimated = prefs[Keys.HERO_BG_ANIMATED] ?: true,
             updateCheckUrl = prefs[Keys.UPDATE_CHECK_URL].orEmpty(),
-            lastUpdateCheckEpoch = prefs[Keys.LAST_UPDATE_CHECK_EPOCH] ?: 0L
+            lastUpdateCheckEpoch = prefs[Keys.LAST_UPDATE_CHECK_EPOCH] ?: 0L,
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
         )
     }
 
@@ -434,6 +438,12 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setLastUpdateCheckEpoch(epoch: Long) {
         context.dataStore.edit {
             it[Keys.LAST_UPDATE_CHECK_EPOCH] = epoch
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.dataStore.edit {
+            it[Keys.AUTO_CHECK_UPDATES] = enabled
         }
     }
 

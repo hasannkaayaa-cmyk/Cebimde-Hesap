@@ -4569,6 +4569,8 @@ class FinanceViewModel(
     fun setUpdateCheckUrl(url: String) = viewModelScope.launch { prefsRepo.setUpdateCheckUrl(url) }
     fun recordUpdateCheckTimestamp(epoch: Long = System.currentTimeMillis()) =
         viewModelScope.launch { prefsRepo.setLastUpdateCheckEpoch(epoch) }
+    fun setAutoCheckUpdates(enabled: Boolean) =
+        viewModelScope.launch { prefsRepo.setAutoCheckUpdates(enabled) }
     fun setFabButtonOrder(order: List<FloatingActionId>) = viewModelScope.launch { prefsRepo.setFabButtonOrder(order) }
     fun addCustomCategory(category: CustomCategory) = viewModelScope.launch { prefsRepo.addCustomCategory(category) }
     fun removeCustomCategory(id: String) = viewModelScope.launch { prefsRepo.removeCustomCategory(id) }
