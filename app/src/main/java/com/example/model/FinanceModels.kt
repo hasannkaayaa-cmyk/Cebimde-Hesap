@@ -5,6 +5,7 @@ import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
@@ -90,6 +91,7 @@ enum class ReminderType(val label: String) {
     SALARY_CHECK("Maaş Kontrolü"),
     AUTO_TRANSFER("Otomatik Aktarım"),
     RAISE_CHECK("Zam Dönemi"),
+    RATE_ALERT("Kur Alarmı"),
     AI_ANOMALY("Yapay Zeka Önerisi");
 
     companion object {
@@ -291,7 +293,7 @@ data class FinanceTransaction(
     val sortOrder: Long = 0L,
     val variableBill: Boolean = false,
     val autoPay: Boolean = false,
-    val isPaid: Boolean = false,
+    @get:PropertyName("isPaid") val isPaid: Boolean = false,
     val contractEnded: Boolean = false,
     val contractEndedAtEpoch: Long? = null,
     val notes: String? = null,

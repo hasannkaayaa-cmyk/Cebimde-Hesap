@@ -625,6 +625,8 @@ private fun CebimdeHesapMainApp(
     var activeSheet by remember { mutableStateOf<ActiveSheet?>(null) }
     var availableUpdateRelease by remember { mutableStateOf<com.example.data.AppReleaseInfo?>(null) }
     var autoUpdateCheckedInSession by remember { mutableStateOf(false) }
+    var showFxRateAlertsSheet by remember { mutableStateOf(false) }
+    var fxRateAlertsInitialCode by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(isPrefsLoaded, isAppLocked, prefs.updateCheckUrl, prefs.autoCheckUpdates) {
         if (!isPrefsLoaded || isAppLocked || autoUpdateCheckedInSession) return@LaunchedEffect
@@ -1063,10 +1065,25 @@ private fun CebimdeHesapMainApp(
                                 }
                                 else -> navigateToTab(1)
                             }
+                            viewModel.markAnomalyAsValid(
+                                transactionId = finding.transactionId,
+                                silent = true,
+                                explicitFinding = finding
+                            )
                         },
-                        onApproveAiAnomaly = { txId -> viewModel.markAnomalyAsValid(txId) },
+                        onApproveAiAnomaly = { finding ->
+                            viewModel.markAnomalyAsValid(
+                                transactionId = finding.transactionId,
+                                explicitFinding = finding
+                            )
+                        },
                         budgetAlerts = budgetAlerts,
                         onOpenBudgetAlerts = { navigateToTab(2) },
+                        onOpenRateAlerts = { code ->
+                            AppHaptics.tick(view)
+                            fxRateAlertsInitialCode = code
+                            showFxRateAlertsSheet = true
+                        },
                         onOpenBugNotes = {
                             AppHaptics.tick(view)
                             openBugNotesScreen(strings.tabReportAi, "")
@@ -1556,6 +1573,11 @@ private fun CebimdeHesapMainApp(
                                         onOpenBugNotes = {
                                             AppHaptics.tick(view)
                                             openBugNotesScreen(strings.tabAccount, "")
+                                        },
+                                        onOpenRateAlerts = {
+                                            AppHaptics.tick(view)
+                                            fxRateAlertsInitialCode = null
+                                            showFxRateAlertsSheet = true
                                         }
                                     )
                                 }
@@ -1639,6 +1661,11 @@ private fun CebimdeHesapMainApp(
                                         }
                                         else -> navigateToTab(1)
                                     }
+                                    viewModel.markAnomalyAsValid(
+                                        transactionId = finding.transactionId,
+                                        silent = true,
+                                        explicitFinding = finding
+                                    )
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = violetAccent,
@@ -1651,7 +1678,10 @@ private fun CebimdeHesapMainApp(
                             OutlinedButton(
                                 onClick = {
                                     AppHaptics.tick(view)
-                                    viewModel.markAnomalyAsValid(finding.transactionId)
+                                    viewModel.markAnomalyAsValid(
+                                        transactionId = finding.transactionId,
+                                        explicitFinding = finding
+                                    )
                                 },
                                 modifier = Modifier.testTag("ai_anomaly_correct_button")
                             ) {
@@ -2179,6 +2209,11 @@ private fun CebimdeHesapMainApp(
                 },
                 onResolveReminder = { viewModel.resolveReminder(it.id) },
                 onOpenBudgetLimits = { navigateToTab(2) },
+                onOpenRateAlerts = { code ->
+                    AppHaptics.tick(view)
+                    fxRateAlertsInitialCode = code
+                    showFxRateAlertsSheet = true
+                },
                 onOpenBugNotes = {
                     AppHaptics.tick(view)
                     openBugNotesScreen(strings.tabReportAi, "")
@@ -2226,6 +2261,21 @@ private fun CebimdeHesapMainApp(
                 currentVersionName = com.example.BuildConfig.VERSION_NAME,
                 onDismiss = { availableUpdateRelease = null },
                 onShowMessage = { msg -> viewModel.showMessage(msg) }
+            )
+        }
+
+        if (showFxRateAlertsSheet) {
+            com.example.ui.sheets.FxRateAlertsSheet(
+                quotes = quotes,
+                alerts = prefs.fxRateAlerts,
+                initialCode = fxRateAlertsInitialCode,
+                isRefreshing = isRefreshingRates,
+                onRefreshRates = { viewModel.refreshMarketRates() },
+                onSaveAlert = { alert -> viewModel.saveFxRateAlert(alert) },
+                onToggleAlert = { id, enabled -> viewModel.toggleFxRateAlert(id, enabled) },
+                onRearmAlert = { id -> viewModel.rearmFxRateAlert(id) },
+                onDeleteAlert = { id -> viewModel.deleteFxRateAlert(id) },
+                onDismiss = { showFxRateAlertsSheet = false }
             )
         }
 

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -40,9 +41,12 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Checklist
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
@@ -88,6 +92,7 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -175,7 +180,8 @@ fun ExpenseDebtScreen(
     val locale = if (isEn) Locale.ENGLISH else Locale("tr", "TR")
 
     var selectedSection by remember { mutableIntStateOf(0) } // 0: Giderler, 1: Borç & Krediler, 2: KDV Vergi
-    var expenseSubFilter by remember { mutableIntStateOf(0) } // 0: Tümü, 1: Düzenli, 2: Düzensiz
+    var expenseSubFilter by remember { mutableIntStateOf(0) } // 0: Tümü, 1: Düzenli, 2: Düzensiz, 3: Otomatik Talimat
+    var autoPaySectionExpanded by remember { mutableStateOf(true) }
     var expenseCategoryFilter by remember { mutableStateOf<String?>(null) }
     var expenseDateFilterKey by remember { mutableStateOf("ALL") } // ALL, TODAY, YESTERDAY, THIS_WEEK, LAST_WEEK, LAST_7_DAYS, CUSTOM_DAY, CUSTOM_WEEK, MONTH_0..MONTH_11
     var expenseCustomDateEpoch by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -414,6 +420,7 @@ fun ExpenseDebtScreen(
                         val kindOk = when (expenseSubFilter) {
                             1 -> tx.regular
                             2 -> !tx.regular
+                            3 -> tx.autoPay && !tx.contractEnded
                             else -> true
                         }
                         val catOk = expenseCategoryFilter == null || tx.category == expenseCategoryFilter
@@ -429,8 +436,13 @@ fun ExpenseDebtScreen(
                         kindOk && catOk && dateOk
                     }
                 }
-                val filteredEntries = remember(baseFiltered, expenseSortMode, prefs.pinnedTxIds) {
-                    val grouped = RecurringGrouping.groupTransactions(baseFiltered, "EXPENSE")
+                val filteredEntries = remember(baseFiltered, expenseSortMode, prefs.pinnedTxIds, expenseSubFilter) {
+                    val mainListSource = if (expenseSubFilter != 2) {
+                        baseFiltered.filterNot { it.autoPay && !it.contractEnded }
+                    } else {
+                        baseFiltered
+                    }
+                    val grouped = RecurringGrouping.groupTransactions(mainListSource, "EXPENSE")
                     val sorted = when (expenseSortMode) {
                         ListSortMode.DATE_DESC -> grouped.sortedByDescending { it.latestEpoch }
                         ListSortMode.DATE_ASC -> grouped.sortedBy { it.latestEpoch }
@@ -566,6 +578,7 @@ fun ExpenseDebtScreen(
                     parts += when (expenseSubFilter) {
                         1 -> if (isEn) "Regular" else "Düzenli"
                         2 -> if (isEn) "Irregular" else "Düzensiz"
+                        3 -> if (isEn) "Auto-Pay Orders" else "Otomatik Talimatlar"
                         else -> if (isEn) "All Expenses" else "Tüm Giderler"
                     }
                     expenseCategoryFilter?.let { parts += localizedCategoryName(it, lang) }
@@ -573,6 +586,21 @@ fun ExpenseDebtScreen(
                         expenseDateOptions.firstOrNull { it.first == expenseDateFilterKey }?.second?.let { parts += it }
                     }
                     parts.joinToString(" • ")
+                }
+
+                val autoPayGroups = remember(activeExpenses) {
+                    val autoPayTxs = activeExpenses.filter { it.autoPay && !it.contractEnded }
+                    RecurringGrouping.groupTransactions(autoPayTxs, "EXPENSE")
+                }
+                val totalAutoPayMonthly = remember(autoPayGroups) {
+                    autoPayGroups.sumOf { entry ->
+                        when (entry) {
+                            is TxListEntry.RecurringGroup -> {
+                                entry.items.maxByOrNull { it.effectiveBillingDateEpoch() }?.amountTry ?: 0.0
+                            }
+                            is TxListEntry.Single -> entry.tx.amountTry
+                        }
+                    }
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
@@ -589,7 +617,12 @@ fun ExpenseDebtScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     item {
-                        val typeOpts = listOf(0 to strings.allLabel, 1 to strings.regularLabel, 2 to strings.irregularLabel)
+                        val typeOpts = listOf(
+                            0 to strings.allLabel,
+                            1 to strings.regularLabel,
+                            2 to strings.irregularLabel,
+                            3 to (if (isEn) "Auto-Pay" else "Otomatik")
+                        )
                         val catKeys = listOf<String?>(null) + availableExpenseCategories
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -661,7 +694,147 @@ fun ExpenseDebtScreen(
                         }
                     }
 
-                    if (filteredEntries.isEmpty()) {
+                    if (autoPayGroups.isNotEmpty() && expenseSubFilter != 2) {
+                        item(key = "auto_pay_orders_section") {
+                            com.example.ui.components.FintechSurfaceCard(
+                                accentColor = InfoBlue,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .clickable { autoPaySectionExpanded = !autoPaySectionExpanded }
+                                            .testTag("expense_auto_pay_section_header"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = InfoBlue.copy(alpha = 0.14f),
+                                            modifier = Modifier.size(34.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Autorenew,
+                                                    contentDescription = null,
+                                                    tint = InfoBlue,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isEn) "Automatic Orders (${autoPayGroups.size})" else "Otomatik Talimatlar (${autoPayGroups.size})",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = if (isEn) {
+                                                    "Latest total: ${FinanceFormatters.formatMoney(totalAutoPayMonthly)}"
+                                                } else {
+                                                    "Son dönem toplamı: ${FinanceFormatters.formatMoney(totalAutoPayMonthly)}"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = InfoBlue,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = if (autoPaySectionExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                            contentDescription = if (autoPaySectionExpanded) {
+                                                if (isEn) "Collapse" else "Daralt"
+                                            } else {
+                                                if (isEn) "Expand" else "Genişlet"
+                                            },
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (autoPaySectionExpanded) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                        autoPayGroups.forEach { apEntry ->
+                                            val latestTx = when (apEntry) {
+                                                is TxListEntry.RecurringGroup -> apEntry.items.maxByOrNull { it.effectiveBillingDateEpoch() }
+                                                is TxListEntry.Single -> apEntry.tx
+                                            } ?: return@forEach
+                                            val matchedAcc = latestTx.accountId?.let { id -> accounts.firstOrNull { it.id == id } }
+                                                ?: latestTx.cardLast4?.let { l4 -> accounts.firstOrNull { it.last4Digits == l4 } }
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable {
+                                                        when (apEntry) {
+                                                            is TxListEntry.RecurringGroup -> selectedGroupKey = apEntry.groupKey
+                                                            is TxListEntry.Single -> detailTx = apEntry.tx
+                                                        }
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                                                    .testTag("expense_auto_pay_row_${apEntry.key}"),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                if (UtilityBrandCatalog.isUtilityCategory(latestTx.category) || !latestTx.utilityProvider.isNullOrBlank()) {
+                                                    UtilityBrandBadge(
+                                                        provider = latestTx.utilityProvider,
+                                                        category = latestTx.category,
+                                                        size = 28.dp
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Receipt,
+                                                        contentDescription = null,
+                                                        tint = InfoBlue,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                Column(Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = apEntry.displayTitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = buildString {
+                                                            append(matchedAcc?.let { "${it.bankName}${it.last4Digits?.let { d -> " *$d" } ?: ""}" }
+                                                                ?: latestTx.cardLast4?.let { "Kart *$it" }
+                                                                ?: localizedCategoryName(latestTx.category, lang))
+                                                            latestTx.dueDay?.let { append(" • ${if (isEn) "Day $it" else "Her ayın $it."}") }
+                                                            if (latestTx.isPaid) append(" • ${if (isEn) "Paid" else "Ödendi"}")
+                                                        },
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text(
+                                                    text = FinanceFormatters.formatMoney(latestTx.amountTry),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = ExpenseRed
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val showingAutoPaySection = autoPayGroups.isNotEmpty() && expenseSubFilter != 2
+                    if (filteredEntries.isEmpty() && !showingAutoPaySection) {
                         item {
                             com.example.ui.components.ModernEmptyState(
                                 icon = Icons.Rounded.Receipt,

@@ -79,7 +79,14 @@ class FinanceRepository(
             val path = "users/$userId/transactions"
             emitAll(
                 userDoc(userId).collection("transactions").snapshots()
-                    .map { snap -> snap.toObjects(FinanceTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE) }
+                    .map { snap ->
+                        snap.documents.mapNotNull { doc ->
+                            val tx = doc.toObject(FinanceTransaction::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                                ?: return@mapNotNull null
+                            val resolvedPaid = doc.getBoolean("isPaid") ?: doc.getBoolean("paid") ?: tx.isPaid
+                            if (tx.isPaid == resolvedPaid) tx else tx.copy(isPaid = resolvedPaid)
+                        }
+                    }
                     .catch { error -> logStreamError(error, OperationType.LIST, path, userId) }
             )
         }

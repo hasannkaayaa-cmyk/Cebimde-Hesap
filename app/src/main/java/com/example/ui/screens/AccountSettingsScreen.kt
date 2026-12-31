@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.FolderSpecial
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.PushPin
@@ -251,7 +252,8 @@ fun AccountSettingsScreen(
     onSignOut: () -> Unit,
     onOpenTrashArchive: (Int) -> Unit,
     onOpenExport: () -> Unit,
-    onOpenBugNotes: () -> Unit = {}
+    onOpenBugNotes: () -> Unit = {},
+    onOpenRateAlerts: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1671,6 +1673,28 @@ fun AccountSettingsScreen(
                         Text(
                             if (isEn) "Select FX & Commodities (${draft.selectedTickerCodes.joinToString(", ")})"
                             else "Döviz ve Emtia Seçimi (${draft.selectedTickerCodes.joinToString(", ")})",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val activeAlertCount = prefs.fxRateAlerts.count { it.enabled }
+                    OutlinedButton(
+                        onClick = onOpenRateAlerts,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_open_fx_rate_alerts_button")
+                    ) {
+                        Icon(Icons.Rounded.NotificationsActive, contentDescription = null, Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            if (isEn) {
+                                if (activeAlertCount > 0) "Rate Alerts & Tracking ($activeAlertCount active)"
+                                else "Rate Alerts & Tracking"
+                            } else {
+                                if (activeAlertCount > 0) "Kur Alarmları & Takip ($activeAlertCount aktif)"
+                                else "Kur Alarmları & Takip"
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

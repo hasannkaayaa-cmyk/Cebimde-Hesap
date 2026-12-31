@@ -7,6 +7,7 @@ import com.example.model.ReceiptLineItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
 import java.util.TimeZone
@@ -161,5 +162,130 @@ class ReceiptDuplicateMatcherTest {
         val existing = ReceiptCandidate(id = "tx1", merchant = "Hakmar", totalAmount = 290.00, lineItems = items)
         val candidate = ReceiptCandidate(merchant = "Hakmar", totalAmount = 325.00, lineItems = items)
         assertNull(ReceiptDuplicateMatcher.findDuplicate(candidate, listOf(existing), "Europe/Istanbul"))
+    }
+
+    @Test
+    fun detectsDuplicateUtilityBillAcrossIssueAndPaymentDates() {
+        val existing = ReceiptCandidate(
+            id = "iski_tx",
+            merchant = "İSKİ Su Faturası",
+            totalAmount = 471.00,
+            currency = "TRY",
+            invoiceNo = "",
+            dateEpoch = epochOf(2026, 12, 17), // payment date
+            lineItems = listOf(
+                ReceiptLineItem(id = "1", name = "Su Tüketimi", quantity = 1.0, unit = "Kalem", unitPrice = 471.0, totalPrice = 471.0, vatRate = 1.0)
+            )
+        )
+        val rescanned = ReceiptCandidate(
+            merchant = "İSKİ Su",
+            totalAmount = 471.00,
+            currency = "TRY",
+            invoiceNo = "3227283268",
+            dateEpoch = epochOf(2026, 12, 7), // issue date (10 days earlier)
+            lineItems = listOf(
+                ReceiptLineItem(id = "a", name = "Su Bedeli", quantity = 1.0, unit = "Kalem", unitPrice = 312.9, totalPrice = 312.9, vatRate = 1.0),
+                ReceiptLineItem(id = "b", name = "Atık Su Bedeli", quantity = 1.0, unit = "Kalem", unitPrice = 156.24, totalPrice = 156.24, vatRate = 10.0)
+            )
+        )
+        val match = ReceiptDuplicateMatcher.findDuplicate(rescanned, listOf(existing), "Europe/Istanbul")
+        assertNotNull(match)
+        assertEquals(DuplicateMatchKind.AMOUNT_MERCHANT_DATE, match?.kind)
+    }
+
+    @Test
+    fun doesNotFlagNextMonthUtilityBillWithSameAmount() {
+        val existing = ReceiptCandidate(
+            id = "iski_nov",
+            merchant = "İSKİ Su",
+            totalAmount = 471.00,
+            currency = "TRY",
+            invoiceNo = "3111111111",
+            dateEpoch = epochOf(2026, 11, 7)
+        )
+        val nextMonth = ReceiptCandidate(
+            merchant = "İSKİ Su",
+            totalAmount = 471.00,
+            currency = "TRY",
+            invoiceNo = "3227283268",
+            dateEpoch = epochOf(2026, 12, 7)
+        )
+        assertNull(ReceiptDuplicateMatcher.findDuplicate(nextMonth, listOf(existing), "Europe/Istanbul"))
+    }
+
+    @Test
+    fun doesNotFlagFixedAmountRecurringInternetBillWithoutInvoiceNoWhenDatesDiffer() {
+        val lineItem = listOf(
+            ReceiptLineItem(id = "1", name = "Fiber İnternet 100 Mbps", quantity = 1.0, unit = "Ay", unitPrice = 499.90, totalPrice = 499.90, vatRate = 20.0)
+        )
+        val novBill = ReceiptCandidate(
+            id = "net_nov",
+            merchant = "TürkNet İnternet",
+            totalAmount = 499.90,
+            currency = "TRY",
+            invoiceNo = "",
+            contractNo = "TN-998877",
+            isRecurring = true,
+            dateEpoch = epochOf(2026, 11, 10),
+            lineItems = lineItem
+        )
+        val decBill = ReceiptCandidate(
+            merchant = "TürkNet İnternet",
+            totalAmount = 499.90,
+            currency = "TRY",
+            invoiceNo = "",
+            contractNo = "TN-998877",
+            isRecurring = true,
+            dateEpoch = epochOf(2026, 12, 10),
+            lineItems = lineItem
+        )
+        assertNull(ReceiptDuplicateMatcher.findDuplicate(decBill, listOf(novBill), "Europe/Istanbul"))
+    }
+
+    @Test
+    fun flagsFixedAmountRecurringInternetBillWithoutInvoiceNoWhenSameDateAndAmount() {
+        val lineItem = listOf(
+            ReceiptLineItem(id = "1", name = "Fiber İnternet 100 Mbps", quantity = 1.0, unit = "Ay", unitPrice = 499.90, totalPrice = 499.90, vatRate = 20.0)
+        )
+        val existing = ReceiptCandidate(
+            id = "net_dec",
+            merchant = "TürkNet İnternet",
+            totalAmount = 499.90,
+            currency = "TRY",
+            invoiceNo = "",
+            contractNo = "TN-998877",
+            isRecurring = true,
+            dateEpoch = epochOf(2026, 12, 10),
+            lineItems = lineItem
+        )
+        val rescanned = existing.copy(id = "")
+        val match = ReceiptDuplicateMatcher.findDuplicate(rescanned, listOf(existing), "Europe/Istanbul")
+        assertNotNull(match)
+        assertTrue(match!!.reasonTr.contains("zaten işlendi", ignoreCase = true))
+    }
+
+    @Test
+    fun doesNotFlagSameRetailReceiptItemsOnDifferentWeeksWhenInvoiceNoMissing() {
+        val items = listOf(
+            ReceiptLineItem(id = "1", name = "Filtre Kahve", quantity = 1.0, unit = "Ad", unitPrice = 120.0, totalPrice = 120.0, vatRate = 10.0)
+        )
+        val earlier = ReceiptCandidate(
+            id = "coffee_1",
+            merchant = "Kahve Dükkanı",
+            totalAmount = 120.0,
+            currency = "TRY",
+            invoiceNo = "",
+            dateEpoch = epochOf(2026, 12, 1),
+            lineItems = items
+        )
+        val later = ReceiptCandidate(
+            merchant = "Kahve Dükkanı",
+            totalAmount = 120.0,
+            currency = "TRY",
+            invoiceNo = "",
+            dateEpoch = epochOf(2026, 12, 15),
+            lineItems = items
+        )
+        assertNull(ReceiptDuplicateMatcher.findDuplicate(later, listOf(earlier), "Europe/Istanbul"))
     }
 }

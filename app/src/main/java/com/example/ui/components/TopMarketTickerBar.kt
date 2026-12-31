@@ -183,9 +183,10 @@ fun TopMarketTickerBar(
     onResumeBannerTimer: () -> Unit = {},
     aiAnomalies: List<com.example.data.AiAnomalyFinding> = emptyList(),
     onOpenAiAnomaly: (com.example.data.AiAnomalyFinding) -> Unit = {},
-    onApproveAiAnomaly: (String) -> Unit = {},
+    onApproveAiAnomaly: (com.example.data.AiAnomalyFinding) -> Unit = {},
     budgetAlerts: List<BudgetLimitAlert> = emptyList(),
     onOpenBudgetAlerts: () -> Unit = {},
+    onOpenRateAlerts: (String?) -> Unit = {},
     onOpenBugNotes: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onBarHeightPxChanged: (Int) -> Unit = {},
@@ -664,6 +665,29 @@ fun TopMarketTickerBar(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        Spacer(Modifier.height(6.dp))
+                        OutlinedButton(
+                            onClick = {
+                                val code = quote.code
+                                selectedQuoteForPopup = null
+                                onOpenRateAlerts(code)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("ticker_quote_set_alert_${quote.code}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.NotificationsActive,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "Set Rate Alert (${quote.shortSymbol})" else "Kur Alarmı Kur (${quote.shortSymbol})",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
                 }
 
@@ -1081,6 +1105,7 @@ fun TopMarketTickerBar(
                                     NotificationActionKind.SALARY_CHECK,
                                     NotificationActionKind.RAISE_CHECK -> IncomeGreen
                                     NotificationActionKind.RATE_UPDATE,
+                                    NotificationActionKind.RATE_ALERT,
                                     NotificationActionKind.AI_BUDGET_LIMIT -> WarningAmber
                                     NotificationActionKind.AI_CARD_LIMIT -> ExpenseRed
                                     else -> Color(0xFF7C3AED)
@@ -1185,6 +1210,21 @@ fun TopMarketTickerBar(
                                                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                                             Spacer(Modifier.size(4.dp))
                                                             Text(if (isEn) "Update Now" else "Şimdi Güncelle")
+                                                        }
+                                                    }
+                                                    NotificationActionKind.RATE_ALERT -> {
+                                                        Button(
+                                                            onClick = {
+                                                                showNotificationsPopup = false
+                                                                onOpenRateAlerts(item.relatedId)
+                                                                onResolveReminder(item)
+                                                            },
+                                                            colors = ButtonDefaults.buttonColors(containerColor = accent),
+                                                            modifier = Modifier.testTag("notification_open_rate_alerts_${item.id}")
+                                                        ) {
+                                                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                            Spacer(Modifier.size(4.dp))
+                                                            Text(if (isEn) "View Alerts" else "Alarmları Gör")
                                                         }
                                                     }
                                                     NotificationActionKind.SALARY_CHECK -> {
@@ -1615,7 +1655,7 @@ fun TopMarketTickerBar(
                                                         Text(if (isEn) "Inspect" else "Detay")
                                                     }
                                                     OutlinedButton(
-                                                        onClick = { onApproveAiAnomaly(finding.transactionId) }
+                                                        onClick = { onApproveAiAnomaly(finding) }
                                                     ) {
                                                         Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                                         Spacer(Modifier.size(4.dp))
@@ -2128,6 +2168,24 @@ fun TopMarketTickerBar(
                                     }
                                 }
                             }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                showFilterDialog = false
+                                onOpenRateAlerts(null)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("ticker_filter_open_rate_alerts_button")
+                        ) {
+                            Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "FX & Commodity Rate Alerts" else "Döviz & Emtia Kur Alarmları",
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
 
                         Row(

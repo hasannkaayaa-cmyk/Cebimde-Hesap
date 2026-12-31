@@ -32,6 +32,9 @@ import com.example.model.FamilyMember
 import com.example.model.FinanceFormatters
 import com.example.model.FinanceTransaction
 import com.example.model.FloatingActionId
+import com.example.model.FxAlertDirection
+import com.example.model.FxRateAlert
+import com.example.model.FxRateAlertEvaluator
 import com.example.model.MarketQuote
 import com.example.model.ParsedLoanPlanResult
 import com.example.model.ParsedReceiptResult
@@ -40,6 +43,8 @@ import com.example.model.PayrollCalculator
 import com.example.model.PowerSavingMode
 import com.example.model.ReminderItem
 import com.example.model.ReminderType
+import com.example.notifications.FxRateAlertNotifier
+import com.example.notifications.FxRateAlertScheduler
 import com.example.model.SalaryExportRow
 import com.example.model.SalaryHistoryEntry
 import com.example.model.SmartReminderSuggestion
@@ -207,13 +212,35 @@ class FinanceViewModel(
     }
     fun isAutoLockSuppressed(): Boolean = System.currentTimeMillis() < suppressAutoLockUntilEpoch
 
+    private fun anomalySignatureForTx(tx: FinanceTransaction): String =
+        LocalFinanceAnalyzer.anomalySignatureForTx(tx)
+
+    private fun anomalySignatureForFinding(finding: AiAnomalyFinding): String =
+        LocalFinanceAnalyzer.anomalySignatureForFinding(finding)
+
     private fun isAnomalyDismissed(targetId: String): Boolean {
         if (targetId.isBlank()) return false
         return targetId in dismissedAnomalyTargetIds || targetId in prefsState.value.dismissedAnomalyIds
     }
 
+    private fun isTxAnomalyDismissed(tx: FinanceTransaction): Boolean {
+        if (tx.aiFlagged) return true
+        return isAnomalyDismissed(tx.id) || isAnomalyDismissed(anomalySignatureForTx(tx))
+    }
+
+    private fun isFindingDismissed(finding: AiAnomalyFinding): Boolean {
+        if (isAnomalyDismissed(finding.transactionId)) return true
+        if (isAnomalyDismissed(anomalySignatureForFinding(finding))) return true
+        if (finding.targetType == "TX") {
+            val tx = (transactionsState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.id == finding.transactionId }
+            if (tx != null && isTxAnomalyDismissed(tx)) return true
+        }
+        return false
+    }
+
     private fun recordAiAnomaly(finding: AiAnomalyFinding) {
-        if (isAnomalyDismissed(finding.transactionId)) return
+        if (isFindingDismissed(finding)) return
         _aiAnomaly.value = finding
         _aiAnomalyHistory.value = (listOf(finding) + _aiAnomalyHistory.value.filterNot { it.transactionId == finding.transactionId }).take(25)
     }
@@ -229,6 +256,10 @@ class FinanceViewModel(
         )
     )
     val chatMessages: StateFlow<List<ChatMessage>> = _chatMessages.asStateFlow()
+    private var chatHistoryHydrated = false
+
+    private val _lastStandingOrderMatch = MutableStateFlow<com.example.model.StandingOrderMatch?>(null)
+    val lastStandingOrderMatch: StateFlow<com.example.model.StandingOrderMatch?> = _lastStandingOrderMatch.asStateFlow()
 
     private val _streamingAiReply = MutableStateFlow<String?>(null)
     val streamingAiReply: StateFlow<String?> = _streamingAiReply.asStateFlow()
@@ -336,7 +367,8 @@ class FinanceViewModel(
     private var lastAutoAnomalyScanHash: Int = 0
     private var lastAutoAnomalyScanMs: Long = System.currentTimeMillis()
     private var lastUnassignedAlertSig: String = ""
-    private val dismissedAnomalyTargetIds = mutableSetOf<String>()
+    private val dismissedAnomalyTargetIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pendingReviewedTxIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         viewModelScope.launch {
@@ -426,6 +458,17 @@ class FinanceViewModel(
                     if (pair.second) mergedHiddenBoxes.add(key) else mergedHiddenBoxes.remove(key)
                 }
                 _hiddenBoxes.value = mergedHiddenBoxes
+                if (!chatHistoryHydrated) {
+                    chatHistoryHydrated = true
+                    if (prefs.aiChatHistory.isNotEmpty() && _chatMessages.value.size <= 1) {
+                        val saved = prefs.aiChatHistory
+                        _chatMessages.value = if (saved.firstOrNull()?.id == "welcome") {
+                            saved
+                        } else {
+                            listOf(_chatMessages.value.first()) + saved
+                        }
+                    }
+                }
                 if (prefs.cachedRatesJson.isNotBlank()) {
                     _quotes.value = marketService.parseCachedQuotes(prefs.cachedRatesJson)
                 }
@@ -622,15 +665,12 @@ class FinanceViewModel(
                 if (prefs.dismissedAnomalyIds.isNotEmpty()) {
                     dismissedAnomalyTargetIds.addAll(prefs.dismissedAnomalyIds)
                 }
-                val flaggedTxIds = txs.filter { it.aiFlagged }.mapTo(mutableSetOf()) { it.id }
                 val currentAnomaly = _aiAnomaly.value
-                if (currentAnomaly != null && (isAnomalyDismissed(currentAnomaly.transactionId) || currentAnomaly.transactionId in flaggedTxIds)) {
+                if (currentAnomaly != null && isFindingDismissed(currentAnomaly)) {
                     _aiAnomaly.value = null
                 }
-                if (_aiAnomalyHistory.value.any { isAnomalyDismissed(it.transactionId) || it.transactionId in flaggedTxIds }) {
-                    _aiAnomalyHistory.value = _aiAnomalyHistory.value.filterNot {
-                        isAnomalyDismissed(it.transactionId) || it.transactionId in flaggedTxIds
-                    }
+                if (_aiAnomalyHistory.value.any { isFindingDismissed(it) }) {
+                    _aiAnomalyHistory.value = _aiAnomalyHistory.value.filterNot { isFindingDismissed(it) }
                 }
 
                 // Check annual rent raise date (only trigger if the record existed before this year's raise date)
@@ -669,7 +709,7 @@ class FinanceViewModel(
                     _pendingRentRaiseTx.value = dueRent
                 }
 
-                val activeTxs = txs.filter { !it.deleted && !it.archived && !it.aiFlagged && !isAnomalyDismissed(it.id) }
+                val activeTxs = txs.filter { !it.deleted && !it.archived && !isTxAnomalyDismissed(it) }
                 val activeDebts = debts.filter { !it.deleted && !it.archived && !isAnomalyDismissed(it.id) }
                 val activeAccs = accs.filter { !it.deleted && !it.archived && !isAnomalyDismissed(it.id) }
                 if (activeTxs.isEmpty() && activeDebts.isEmpty() && activeAccs.isEmpty()) return@collect
@@ -698,7 +738,7 @@ class FinanceViewModel(
                                     LocalFinanceAnalyzer.detectWrongEntryOffline(activeTxs, activeDebts, activeAccs)
                                 }
                         }
-                        if (found != null && !isAnomalyDismissed(found.transactionId)) {
+                        if (found != null && !isFindingDismissed(found)) {
                             recordAiAnomaly(found)
                         }
                     }
@@ -1374,6 +1414,7 @@ class FinanceViewModel(
                 if (_activeBanner.value?.reminderType == ReminderType.RATE_STALE.name) {
                     dismissBanner()
                 }
+                evaluateAndNotifyRateAlerts(list)
                 if (!silent) showMessage("Döviz ve emtia kurları güncellendi.")
             }.onFailure { err ->
                 if (!silent) {
@@ -1541,13 +1582,17 @@ class FinanceViewModel(
             (transactionsState.value as? UiState.Success)?.data.orEmpty().firstOrNull { it.id == tx.id }
         } else null
         val baseTx = if (tx.id.isBlank()) enrichUtilityTransaction(tx) else tx
+        val forceAiReviewed = baseTx.aiFlagged ||
+            existingTx?.aiFlagged == true ||
+            (baseTx.id.isNotBlank() && (baseTx.id in pendingReviewedTxIds || baseTx.id in dismissedAnomalyTargetIds))
         val enriched = baseTx.copy(
             userId = currentUserId,
             amountTry = computedTry,
             vatRate = computedVatRate,
             vatAmount = computedVat,
             accountId = matchedAccount?.id ?: baseTx.accountId,
-            targetAccountId = matchedTarget?.id ?: baseTx.targetAccountId
+            targetAccountId = matchedTarget?.id ?: baseTx.targetAccountId,
+            aiFlagged = forceAiReviewed
         )
         val res = financeRepo.saveTransaction(enriched)
         var skippedBalanceForPastCycle = false
@@ -1668,6 +1713,11 @@ class FinanceViewModel(
                         resolved = false
                     )
                 )
+            } else if (!skipReminderSync && enriched.reminderEpoch == null) {
+                val existingRems = (remindersState.value as? UiState.Success)?.data.orEmpty()
+                existingRems
+                    .filter { it.relatedId == newId && !it.resolved && it.reminderType == ReminderType.PAYMENT.name }
+                    .forEach { financeRepo.resolveReminder(it.id) }
             }
         }
         return res to skippedBalanceForPastCycle
@@ -3010,26 +3060,130 @@ class FinanceViewModel(
         return Result.success(refined)
     }
 
+    private suspend fun learnFromOnlineReceiptScan(
+        parsed: ParsedReceiptResult,
+        bitmaps: List<Bitmap>? = null,
+        rawText: String? = null
+    ) {
+        val ocrText = when {
+            !rawText.isNullOrBlank() -> rawText
+            !bitmaps.isNullOrEmpty() -> runCatching { LocalDocumentOcrParser.recognizeTextFromBitmaps(bitmaps) }.getOrNull().orEmpty()
+            else -> ""
+        }
+        if (ocrText.isBlank()) return
+        val learned = LocalDocumentOcrParser.learnTemplateFromOnlineScan(ocrText, parsed) ?: return
+        val updated = com.example.model.ScanLearningCodec.upsertTemplate(
+            existing = prefsState.value.learnedScanTemplates,
+            incoming = learned
+        )
+        prefsRepo.saveLearnedScanTemplates(updated)
+    }
+
+    private suspend fun recordScanHistoryEntry(
+        parsed: ParsedReceiptResult,
+        engineCode: String,
+        isDuplicate: Boolean,
+        matchedAccountLabel: String = "",
+        detail: String = ""
+    ) {
+        val statusCode = when {
+            isDuplicate -> "DUPLICATE"
+            matchedAccountLabel.isNotBlank() -> "MATCHED_ORDER"
+            engineCode == "ONLINE" -> "LEARNED_RULE"
+            else -> "OK"
+        }
+        val entry = com.example.model.ScanHistoryEntry(
+            id = UUID.randomUUID().toString(),
+            timestampEpoch = System.currentTimeMillis(),
+            merchant = parsed.merchant.ifBlank { "Fiş / Fatura" },
+            amount = parsed.totalAmount,
+            currency = parsed.currency.ifBlank { "TRY" },
+            engine = engineCode,
+            status = statusCode,
+            detail = detail,
+            invoiceNo = parsed.invoiceNo,
+            contractNo = parsed.contractNo,
+            matchedAccountLabel = matchedAccountLabel
+        )
+        val updated = (listOf(entry) + prefsState.value.scanHistory).take(40)
+        prefsRepo.saveScanHistory(updated)
+    }
+
+    fun clearScanHistory() {
+        viewModelScope.launch {
+            prefsRepo.saveScanHistory(emptyList())
+            showMessage("Tarama geçmişi temizlendi.")
+        }
+    }
+
+    fun clearLearnedScanTemplates() {
+        viewModelScope.launch {
+            prefsRepo.saveLearnedScanTemplates(emptyList())
+            showMessage("Öğrenilen tarama kuralları sıfırlandı.")
+        }
+    }
+
+    private fun applyStandingOrderMatch(
+        parsed: ParsedReceiptResult
+    ): Pair<ParsedReceiptResult, com.example.model.StandingOrderMatch?> {
+        val existingTx = (transactionsState.value as? UiState.Success)?.data.orEmpty()
+        val accounts = (accountsState.value as? UiState.Success)?.data.orEmpty()
+        val match = com.example.model.StandingOrderAccountMatcher.matchForParsedReceipt(
+            parsed = parsed,
+            existingTransactions = existingTx,
+            accounts = accounts
+        ) ?: return parsed to null
+
+        val enriched = parsed.copy(
+            cardLast4 = parsed.cardLast4.takeIf { it.filter(Char::isDigit).length == 4 }
+                ?: match.cardLast4.orEmpty(),
+            isRegular = parsed.isRegular || match.regular || match.autoPay,
+            utilityProvider = parsed.utilityProvider.ifBlank { match.utilityProvider.orEmpty() },
+            category = if (parsed.category.isBlank() || parsed.category == "Diğer") {
+                match.category ?: parsed.category
+            } else parsed.category
+        )
+        return enriched to match
+    }
+
     // AI Assistant & Receipt Scanner (Online Gemini + Unlimited Offline On-Device OCR)
     fun scanReceiptBitmaps(bitmaps: List<Bitmap>, sourceHint: String = "") {
         receiptScanJob?.cancel()
         receiptScanJob = viewModelScope.launch {
             _receiptScanState.value = ReceiptScanUiState.Scanning(current = 1, total = 1, currentLabel = sourceHint)
+            _lastStandingOrderMatch.value = null
             val customCats = customExpenseCategoryNames()
+            val templates = prefsState.value.learnedScanTemplates
+            var engineCode = "OFFLINE"
             val result = if (shouldUseOfflineScan()) {
+                engineCode = "OFFLINE"
                 _lastReceiptScanEngine.value = "Çevrimdışı Yerel OCR (Limitsiz)"
-                LocalDocumentOcrParser.parseReceiptFromBitmaps(bitmaps, sourceHint = sourceHint, customCategories = customCats)
+                LocalDocumentOcrParser.parseReceiptFromBitmaps(
+                    bitmaps = bitmaps,
+                    sourceHint = sourceHint,
+                    customCategories = customCats,
+                    learnedTemplates = templates
+                )
             } else {
                 val onlineRes = aiRepo.scanReceiptBitmaps(bitmaps, customCats)
                 if (onlineRes.isSuccess) {
+                    engineCode = "ONLINE"
                     _lastReceiptScanEngine.value = "Çevrimiçi (Gemini)"
-                    refineOnlineReceiptVat(onlineRes, bitmaps = bitmaps)
+                    val refinedRes = refineOnlineReceiptVat(onlineRes, bitmaps = bitmaps)
+                    refinedRes.getOrNull()?.let { learnFromOnlineReceiptScan(it, bitmaps = bitmaps) }
+                    refinedRes
                 } else {
+                    engineCode = "FALLBACK"
                     _lastReceiptScanEngine.value = "Çevrimdışı Yerel OCR (Otomatik Yedek)"
-                    LocalDocumentOcrParser.parseReceiptFromBitmaps(bitmaps, sourceHint = sourceHint, customCategories = customCats)
+                    LocalDocumentOcrParser.parseReceiptFromBitmaps(
+                        bitmaps = bitmaps,
+                        sourceHint = sourceHint,
+                        customCategories = customCats,
+                        learnedTemplates = templates
+                    )
                 }
             }
-            handleReceiptScanResult(result)
+            handleReceiptScanResult(result, engineCode = engineCode)
         }
     }
 
@@ -3037,21 +3191,39 @@ class FinanceViewModel(
         receiptScanJob?.cancel()
         receiptScanJob = viewModelScope.launch {
             _receiptScanState.value = ReceiptScanUiState.Scanning(current = 1, total = 1, currentLabel = sourceHint)
+            _lastStandingOrderMatch.value = null
             val customCats = customExpenseCategoryNames()
+            val templates = prefsState.value.learnedScanTemplates
+            var engineCode = "OFFLINE"
             val result = if (shouldUseOfflineScan()) {
+                engineCode = "OFFLINE"
                 _lastReceiptScanEngine.value = "Çevrimdışı Yerel Analiz (Limitsiz)"
-                LocalDocumentOcrParser.parseReceiptFromText(htmlText, sourceHint = sourceHint, customCategories = customCats)
+                LocalDocumentOcrParser.parseReceiptFromText(
+                    rawText = htmlText,
+                    sourceHint = sourceHint,
+                    customCategories = customCats,
+                    learnedTemplates = templates
+                )
             } else {
                 val onlineRes = aiRepo.scanReceiptHtmlText(htmlText, customCats)
                 if (onlineRes.isSuccess) {
+                    engineCode = "ONLINE"
                     _lastReceiptScanEngine.value = "Çevrimiçi (Gemini)"
-                    refineOnlineReceiptVat(onlineRes, rawText = htmlText)
+                    val refinedRes = refineOnlineReceiptVat(onlineRes, rawText = htmlText)
+                    refinedRes.getOrNull()?.let { learnFromOnlineReceiptScan(it, rawText = htmlText) }
+                    refinedRes
                 } else {
+                    engineCode = "FALLBACK"
                     _lastReceiptScanEngine.value = "Çevrimdışı Yerel Analiz (Otomatik Yedek)"
-                    LocalDocumentOcrParser.parseReceiptFromText(htmlText, sourceHint = sourceHint, customCategories = customCats)
+                    LocalDocumentOcrParser.parseReceiptFromText(
+                        rawText = htmlText,
+                        sourceHint = sourceHint,
+                        customCategories = customCats,
+                        learnedTemplates = templates
+                    )
                 }
             }
-            handleReceiptScanResult(result)
+            handleReceiptScanResult(result, engineCode = engineCode)
         }
     }
 
@@ -3075,6 +3247,7 @@ class FinanceViewModel(
             var usedOffline = false
             var usedFallback = false
             val customCats = customExpenseCategoryNames()
+            val learnedTemplates = prefsState.value.learnedScanTemplates
 
             uris.forEachIndexed { idx, uri ->
                 val displayName = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -3086,6 +3259,7 @@ class FinanceViewModel(
                     currentLabel = displayName
                 )
                 val preferLocalNow = shouldUseOfflineScan() || aiRepo.isInQuotaCooldown()
+                var itemEngine = "OFFLINE"
                 val scanResult = try {
                     when (kind) {
                         ReceiptBatchKind.IMAGE -> {
@@ -3096,16 +3270,21 @@ class FinanceViewModel(
                                 Result.failure(IllegalStateException("Görsel okunamadı."))
                             } else if (preferLocalNow) {
                                 usedOffline = true
-                                LocalDocumentOcrParser.parseReceiptFromBitmaps(listOf(bmp), sourceHint = displayName, customCategories = customCats)
+                                itemEngine = "OFFLINE"
+                                LocalDocumentOcrParser.parseReceiptFromBitmaps(listOf(bmp), sourceHint = displayName, customCategories = customCats, learnedTemplates = learnedTemplates)
                             } else {
                                 val online = aiRepo.scanReceiptBitmaps(listOf(bmp), customCats)
                                 if (online.isSuccess) {
                                     usedOnline = true
-                                    refineOnlineReceiptVat(online, bitmaps = listOf(bmp))
+                                    itemEngine = "ONLINE"
+                                    val refinedRes = refineOnlineReceiptVat(online, bitmaps = listOf(bmp))
+                                    refinedRes.getOrNull()?.let { learnFromOnlineReceiptScan(it, bitmaps = listOf(bmp)) }
+                                    refinedRes
                                 } else {
                                     usedFallback = true
                                     usedOffline = true
-                                    LocalDocumentOcrParser.parseReceiptFromBitmaps(listOf(bmp), sourceHint = displayName, customCategories = customCats)
+                                    itemEngine = "FALLBACK"
+                                    LocalDocumentOcrParser.parseReceiptFromBitmaps(listOf(bmp), sourceHint = displayName, customCategories = customCats, learnedTemplates = learnedTemplates)
                                 }
                             }
                         }
@@ -3117,16 +3296,21 @@ class FinanceViewModel(
                                 Result.failure(IllegalStateException("PDF işlenemedi."))
                             } else if (preferLocalNow) {
                                 usedOffline = true
-                                LocalDocumentOcrParser.parseReceiptFromBitmaps(pages, sourceHint = displayName, customCategories = customCats)
+                                itemEngine = "OFFLINE"
+                                LocalDocumentOcrParser.parseReceiptFromBitmaps(pages, sourceHint = displayName, customCategories = customCats, learnedTemplates = learnedTemplates)
                             } else {
                                 val online = aiRepo.scanReceiptBitmaps(pages, customCats)
                                 if (online.isSuccess) {
                                     usedOnline = true
-                                    refineOnlineReceiptVat(online, bitmaps = pages)
+                                    itemEngine = "ONLINE"
+                                    val refinedRes = refineOnlineReceiptVat(online, bitmaps = pages)
+                                    refinedRes.getOrNull()?.let { learnFromOnlineReceiptScan(it, bitmaps = pages) }
+                                    refinedRes
                                 } else {
                                     usedFallback = true
                                     usedOffline = true
-                                    LocalDocumentOcrParser.parseReceiptFromBitmaps(pages, sourceHint = displayName, customCategories = customCats)
+                                    itemEngine = "FALLBACK"
+                                    LocalDocumentOcrParser.parseReceiptFromBitmaps(pages, sourceHint = displayName, customCategories = customCats, learnedTemplates = learnedTemplates)
                                 }
                             }
                         }
@@ -3138,16 +3322,21 @@ class FinanceViewModel(
                                 Result.failure(IllegalStateException("HTML okunamadı."))
                             } else if (preferLocalNow) {
                                 usedOffline = true
-                                LocalDocumentOcrParser.parseReceiptFromText(text, sourceHint = displayName, customCategories = customCats)
+                                itemEngine = "OFFLINE"
+                                LocalDocumentOcrParser.parseReceiptFromText(text, sourceHint = displayName, customCategories = customCats, learnedTemplates = learnedTemplates)
                             } else {
                                 val online = aiRepo.scanReceiptHtmlText(text, customCats)
                                 if (online.isSuccess) {
                                     usedOnline = true
-                                    refineOnlineReceiptVat(online, rawText = text)
+                                    itemEngine = "ONLINE"
+                                    val refinedRes = refineOnlineReceiptVat(online, rawText = text)
+                                    refinedRes.getOrNull()?.let { learnFromOnlineReceiptScan(it, rawText = text) }
+                                    refinedRes
                                 } else {
                                     usedFallback = true
                                     usedOffline = true
-                                    LocalDocumentOcrParser.parseReceiptFromText(text, sourceHint = displayName, customCategories = customCats)
+                                    itemEngine = "FALLBACK"
+                                    LocalDocumentOcrParser.parseReceiptFromText(text, sourceHint = displayName, customCategories = customCats, learnedTemplates = learnedTemplates)
                                 }
                             }
                         }
@@ -3158,8 +3347,9 @@ class FinanceViewModel(
                     Result.failure(e)
                 }
 
-                val parsed = scanResult.getOrNull()
-                if (parsed != null) {
+                val rawParsed = scanResult.getOrNull()
+                if (rawParsed != null) {
+                    val (parsed, orderMatch) = applyStandingOrderMatch(rawParsed)
                     val candidate = parsed.toReceiptCandidate()
                     val dupMatch = com.example.model.ReceiptDuplicateMatcher.findDuplicate(
                         candidate = candidate,
@@ -3172,10 +3362,22 @@ class FinanceViewModel(
                         duplicateReason = dupMatch?.reasonTr.orEmpty(),
                         duplicateReasonEn = dupMatch?.reasonEn.orEmpty()
                     )
+                    recordScanHistoryEntry(
+                        parsed = stamped,
+                        engineCode = itemEngine,
+                        isDuplicate = dupMatch != null,
+                        matchedAccountLabel = orderMatch?.accountLabel.orEmpty(),
+                        detail = dupMatch?.reasonTr ?: orderMatch?.matchReasonTr.orEmpty()
+                    )
+                    if (total == 1) {
+                        _lastStandingOrderMatch.value = orderMatch
+                    }
                     scannedItems += BatchReceiptItem(
                         id = UUID.randomUUID().toString(),
                         sourceName = displayName,
-                        result = stamped
+                        result = stamped,
+                        assignedAccountId = orderMatch?.accountId,
+                        assignedFamilyMember = orderMatch?.familyMember
                     )
                 } else {
                     failedCount++
@@ -3617,17 +3819,28 @@ class FinanceViewModel(
         }
     }
 
-    private fun handleReceiptScanResult(res: Result<ParsedReceiptResult>) {
-        res.onSuccess { parsed ->
+    private fun handleReceiptScanResult(res: Result<ParsedReceiptResult>, engineCode: String = "OFFLINE") {
+        res.onSuccess { rawParsed ->
+            val (parsed, orderMatch) = applyStandingOrderMatch(rawParsed)
+            _lastStandingOrderMatch.value = orderMatch
             val dupMatch = findDuplicateForParsed(parsed)
-            _receiptScanState.value = ReceiptScanUiState.Success(
-                parsed.copy(
-                    isDuplicate = dupMatch != null,
-                    duplicateReason = dupMatch?.reasonTr.orEmpty(),
-                    duplicateReasonEn = dupMatch?.reasonEn.orEmpty()
-                )
+            val stamped = parsed.copy(
+                isDuplicate = dupMatch != null,
+                duplicateReason = dupMatch?.reasonTr.orEmpty(),
+                duplicateReasonEn = dupMatch?.reasonEn.orEmpty()
             )
+            _receiptScanState.value = ReceiptScanUiState.Success(stamped)
+            viewModelScope.launch {
+                recordScanHistoryEntry(
+                    parsed = stamped,
+                    engineCode = engineCode,
+                    isDuplicate = dupMatch != null,
+                    matchedAccountLabel = orderMatch?.accountLabel.orEmpty(),
+                    detail = dupMatch?.reasonTr ?: orderMatch?.matchReasonTr.orEmpty()
+                )
+            }
         }.onFailure { err ->
+            _lastStandingOrderMatch.value = null
             _receiptScanState.value = ReceiptScanUiState.Error(
                 err.localizedMessage ?: "Fiş/fatura taranamadı."
             )
@@ -3666,7 +3879,10 @@ class FinanceViewModel(
             receiptHash = receiptHash.orEmpty(),
             dateEpoch = invoiceDateEpoch ?: recordDateEpoch ?: paymentDateEpoch,
             timeText = invoiceTime.orEmpty(),
-            lineItems = parsedLineItems()
+            lineItems = parsedLineItems(),
+            contractNo = contractNo.orEmpty(),
+            isRecurring = regular || autoPay || variableBill ||
+                com.example.ui.components.UtilityBrandCatalog.isUtilityCategory(category)
         )
 
     private fun ParsedReceiptResult.toReceiptCandidate(
@@ -3684,11 +3900,15 @@ class FinanceViewModel(
                 parseInvoiceDateEpoch(dateText, timeText, 0L).takeIf { it > 0L }
             } else null,
             timeText = timeText,
-            lineItems = lineItems
+            lineItems = lineItems,
+            contractNo = contractNo,
+            isRecurring = isRegular || utilityProvider.isNotBlank() ||
+                com.example.ui.components.UtilityBrandCatalog.isUtilityCategory(category)
         )
 
     fun clearReceiptScan() {
         receiptScanJob?.cancel()
+        _lastStandingOrderMatch.value = null
         _receiptScanState.value = ReceiptScanUiState.Idle
     }
 
@@ -3725,6 +3945,20 @@ class FinanceViewModel(
             utilityProvider = resolvedProvider,
             consumptionUnit = resolvedUnit
         )
+    }
+
+    fun clearAiChatHistory() {
+        val welcome = _chatMessages.value.firstOrNull { it.id == "welcome" }
+            ?: ChatMessage(
+                id = "welcome",
+                isUser = false,
+                text = "Merhaba! Ben Cebimde Hesap finans asistanınızım. Harcamalarınız, borçlarınız veya bütçeniz hakkında soru sorabilirsiniz."
+            )
+        _chatMessages.value = listOf(welcome)
+        viewModelScope.launch {
+            prefsRepo.clearAiChatHistory()
+            showMessage("Sohbet geçmişi temizlendi.")
+        }
     }
 
     fun sendAiChatMessage(userText: String) {
@@ -3785,6 +4019,7 @@ class FinanceViewModel(
             } finally {
                 _streamingAiReply.value = null
                 _isAiBusy.value = false
+                prefsRepo.saveAiChatHistory(_chatMessages.value)
             }
         }
     }
@@ -3999,11 +4234,11 @@ class FinanceViewModel(
         fallbackReason: String? = null
     ) {
         _lastScanEngineLabel.value = engineLabel
-        val eligibleTxs = txs.filter { !it.aiFlagged && !isAnomalyDismissed(it.id) }
+        val eligibleTxs = txs.filter { !isTxAnomalyDismissed(it) }
         val eligibleDebts = debts.filter { !isAnomalyDismissed(it.id) }
         val eligibleAccs = accs.filter { !isAnomalyDismissed(it.id) }
         val finding = LocalFinanceAnalyzer.detectWrongEntryOffline(eligibleTxs, eligibleDebts, eligibleAccs)
-            ?.takeUnless { isAnomalyDismissed(it.transactionId) }
+            ?.takeUnless { isFindingDismissed(it) }
         if (finding != null) {
             recordAiAnomaly(finding)
             persistAiAnomalyReminder(
@@ -4054,7 +4289,7 @@ class FinanceViewModel(
                 var anomalyFromCache = false
                 var fellBackToOffline = false
 
-                val eligibleTxs = txs.filter { !it.aiFlagged && !isAnomalyDismissed(it.id) }
+                val eligibleTxs = txs.filter { !isTxAnomalyDismissed(it) }
                 val eligibleDebts = debts.filter { !isAnomalyDismissed(it.id) }
                 val eligibleAccs = accs.filter { !isAnomalyDismissed(it.id) }
                 val anomalyResult = aiRepo.detectWrongEntry(eligibleTxs, eligibleDebts, eligibleAccs)
@@ -4072,7 +4307,7 @@ class FinanceViewModel(
                 }
 
                 anomalyFromCache = aiRepo.lastResponseFromCache.value
-                val finding = anomalyResult.getOrNull()?.takeUnless { isAnomalyDismissed(it.transactionId) }
+                val finding = anomalyResult.getOrNull()?.takeUnless { isFindingDismissed(it) }
                 if (finding != null) {
                     recordAiAnomaly(finding)
                     persistAiAnomalyReminder(
@@ -4440,27 +4675,77 @@ class FinanceViewModel(
         _smartReminderSuggestions.value = _smartReminderSuggestions.value.filterNot { it.id == id }
     }
 
-    fun markAnomalyAsValid(transactionId: String) {
-        val targetType = _aiAnomalyHistory.value.firstOrNull { it.transactionId == transactionId }?.targetType
-            ?: _aiAnomaly.value?.takeIf { it.transactionId == transactionId }?.targetType
-            ?: "TX"
-        dismissedAnomalyTargetIds.add(transactionId)
-        _aiAnomalyHistory.value = _aiAnomalyHistory.value.filterNot { it.transactionId == transactionId }
-        if (_aiAnomaly.value?.transactionId == transactionId) {
+    fun markAnomalyAsValid(
+        transactionId: String,
+        silent: Boolean = false,
+        explicitFinding: AiAnomalyFinding? = null
+    ) {
+        val finding = explicitFinding
+            ?: _aiAnomalyHistory.value.firstOrNull { it.transactionId == transactionId }
+            ?: _aiAnomaly.value?.takeIf { it.transactionId == transactionId }
+        val targetType = finding?.targetType ?: "TX"
+        val txForTarget = if (targetType == "TX" && transactionId.isNotBlank()) {
+            (transactionsState.value as? UiState.Success)?.data
+                ?.firstOrNull { it.id == transactionId }
+        } else null
+
+        val dismissKeys = linkedSetOf<String>()
+        if (transactionId.isNotBlank()) dismissKeys.add(transactionId)
+        val findingSig = finding?.let { anomalySignatureForFinding(it) }
+        if (findingSig != null) dismissKeys.add(findingSig)
+        if (txForTarget != null) dismissKeys.add(anomalySignatureForTx(txForTarget))
+
+        dismissedAnomalyTargetIds.addAll(dismissKeys)
+        if (targetType == "TX" && transactionId.isNotBlank()) {
+            pendingReviewedTxIds.add(transactionId)
+        }
+        _aiAnomalyHistory.value = _aiAnomalyHistory.value.filterNot {
+            it.transactionId == transactionId || (findingSig != null && anomalySignatureForFinding(it) == findingSig)
+        }
+        if (_aiAnomaly.value?.transactionId == transactionId ||
+            (findingSig != null && _aiAnomaly.value?.let { anomalySignatureForFinding(it) == findingSig } == true)
+        ) {
             _aiAnomaly.value = null
         }
         viewModelScope.launch {
-            prefsRepo.addDismissedAnomalyId(transactionId)
-            if (targetType == "TX") {
-                financeRepo.patchTransactionFlags(transactionId, aiFlagged = true)
+            prefsRepo.addDismissedAnomalyIds(dismissKeys)
+            if (currentUserId.isNotBlank() && cloudPrefsHydrated) {
+                val localJson = prefsRepo.exportCloudBackupJson()
+                financeRepo.saveCloudPrefsJson(currentUserId, localJson).onSuccess {
+                    lastSyncedCloudPrefsJson = localJson
+                }.onFailure { err ->
+                    Log.w(TAG, "Immediate dismissed anomaly cloud sync failed", err)
+                }
             }
+            if (targetType == "TX" && transactionId.isNotBlank()) {
+                financeRepo.patchTransactionFlags(transactionId, aiFlagged = true)
+                    .onSuccess {
+                        pendingReviewedTxIds.remove(transactionId)
+                    }
+                    .onFailure { err ->
+                        Log.w(TAG, "Failed to persist aiFlagged=true for tx=$transactionId", err)
+                    }
+            }
+            val summaryKey = finding?.summaryLine?.trim().orEmpty()
+            val txTitleKey = txForTarget?.title?.trim().orEmpty()
+            val txAmountKey = txForTarget?.let { FinanceFormatters.formatMoney(it.amountTry) }.orEmpty()
             val linkedReminders = (remindersState.value as? UiState.Success)?.data.orEmpty()
-                .filter { !it.resolved && it.reminderType == ReminderType.AI_ANOMALY.name && it.relatedId == transactionId }
+                .filter {
+                    !it.resolved &&
+                        it.reminderType == ReminderType.AI_ANOMALY.name &&
+                        (it.relatedId == transactionId ||
+                            (summaryKey.isNotBlank() && it.message.contains(summaryKey, ignoreCase = true)) ||
+                            (txTitleKey.length >= 3 && txAmountKey.isNotBlank() &&
+                                it.message.contains(txTitleKey, ignoreCase = true) &&
+                                it.message.contains(txAmountKey, ignoreCase = true)))
+                }
             linkedReminders.forEach { rem ->
                 financeRepo.resolveReminder(rem.id)
                 surfacedBannerIds.remove(rem.id)
             }
-            showMessage("Kayıt doğru olarak onaylandı.")
+            if (!silent) {
+                showMessage("Kayıt doğru olarak onaylandı.")
+            }
         }
     }
 
@@ -4974,6 +5259,112 @@ class FinanceViewModel(
                     showMessage("Veriler silinemedi: ${err.localizedMessage ?: "Bilinmeyen hata"}")
                 }
             _isCloudSyncBusy.value = false
+        }
+    }
+
+    fun findTransactionById(id: String): FinanceTransaction? =
+        (transactionsState.value as? UiState.Success)?.data?.firstOrNull { it.id == id }
+
+    fun saveFxRateAlert(alert: FxRateAlert) {
+        viewModelScope.launch {
+            val current = prefsState.value.fxRateAlerts.toMutableList()
+            val existingIdx = current.indexOfFirst { it.id == alert.id }
+            if (existingIdx >= 0) {
+                current[existingIdx] = alert
+            } else {
+                current.add(0, alert)
+            }
+            prefsRepo.saveFxRateAlerts(current)
+            appContext?.let { FxRateAlertScheduler.syncSchedule(it, current.any { a -> a.enabled }) }
+            val isEn = prefsState.value.appLanguage.equals("EN", ignoreCase = true)
+            showMessage(if (isEn) "Rate alert saved." else "Kur alarmı kaydedildi ve takibe alındı.")
+            if (_quotes.value.isNotEmpty()) {
+                evaluateAndNotifyRateAlerts(_quotes.value)
+            }
+        }
+    }
+
+    fun toggleFxRateAlert(alertId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val updated = prefsState.value.fxRateAlerts.map {
+                if (it.id == alertId) it.copy(enabled = enabled, triggered = if (enabled) it.triggered else false) else it
+            }
+            prefsRepo.saveFxRateAlerts(updated)
+            appContext?.let { FxRateAlertScheduler.syncSchedule(it, updated.any { a -> a.enabled }) }
+        }
+    }
+
+    fun rearmFxRateAlert(alertId: String) {
+        viewModelScope.launch {
+            val updated = prefsState.value.fxRateAlerts.map {
+                if (it.id == alertId) it.copy(triggered = false, enabled = true) else it
+            }
+            prefsRepo.saveFxRateAlerts(updated)
+            appContext?.let { FxRateAlertScheduler.syncSchedule(it, updated.any { a -> a.enabled }) }
+            val isEn = prefsState.value.appLanguage.equals("EN", ignoreCase = true)
+            showMessage(if (isEn) "Alert re-armed." else "Alarm yeniden kuruldu.")
+        }
+    }
+
+    fun deleteFxRateAlert(alertId: String) {
+        viewModelScope.launch {
+            val updated = prefsState.value.fxRateAlerts.filterNot { it.id == alertId }
+            prefsRepo.saveFxRateAlerts(updated)
+            appContext?.let { FxRateAlertScheduler.syncSchedule(it, updated.any { a -> a.enabled }) }
+            val isEn = prefsState.value.appLanguage.equals("EN", ignoreCase = true)
+            showMessage(if (isEn) "Rate alert deleted." else "Kur alarmı silindi.")
+        }
+    }
+
+    private fun evaluateAndNotifyRateAlerts(quotes: List<MarketQuote>) {
+        val currentAlerts = prefsState.value.fxRateAlerts
+        appContext?.let { FxRateAlertScheduler.syncSchedule(it, currentAlerts.any { a -> a.enabled }) }
+        if (currentAlerts.isEmpty() || quotes.isEmpty()) return
+        val eval = FxRateAlertEvaluator.evaluate(currentAlerts, quotes)
+        if (eval.updatedAlerts != currentAlerts) {
+            viewModelScope.launch {
+                prefsRepo.saveFxRateAlerts(eval.updatedAlerts)
+            }
+        }
+        val quoteByCode = quotes.associateBy { it.code.uppercase() }
+        val isEn = prefsState.value.appLanguage.equals("EN", ignoreCase = true)
+        eval.newlyTriggered.forEach { (alert, currentRate) ->
+            val displayName = quoteByCode[alert.code.uppercase()]?.displayName ?: alert.code
+            appContext?.let { ctx ->
+                FxRateAlertNotifier.showTriggeredNotification(
+                    context = ctx,
+                    alert = alert,
+                    currentRate = currentRate,
+                    displayName = displayName,
+                    isEn = isEn
+                )
+            }
+            val currentStr = "${FinanceFormatters.formatTickerRate(currentRate)} ₺"
+            val targetStr = "${FinanceFormatters.formatTickerRate(alert.targetRate)} ₺"
+            val title = if (alert.directionEnum == FxAlertDirection.ABOVE) {
+                if (isEn) "$displayName crossed $targetStr!" else "$displayName $targetStr üstüne çıktı!"
+            } else {
+                if (isEn) "$displayName dropped below $targetStr!" else "$displayName $targetStr altına düştü!"
+            }
+            val msg = buildString {
+                append(if (isEn) "Current rate: $currentStr" else "Güncel kur: $currentStr")
+                if (alert.note.isNotBlank()) append(" • ${alert.note}")
+            }
+            val bannerRem = ReminderItem(
+                id = "rate_alert_${alert.id}_${System.currentTimeMillis()}",
+                title = title,
+                message = msg,
+                dueDateEpoch = System.currentTimeMillis(),
+                reminderType = ReminderType.RATE_ALERT.name,
+                relatedId = alert.code,
+                amount = currentRate,
+                read = false,
+                resolved = false
+            )
+            viewModelScope.launch {
+                financeRepo.saveReminder(bannerRem)
+            }
+            showEphemeralBanner(bannerRem)
         }
     }
 

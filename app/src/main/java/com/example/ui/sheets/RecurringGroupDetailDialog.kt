@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,12 +18,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExposedDropdownMenuBox
@@ -121,6 +124,8 @@ fun RecurringGroupDetailDialog(
     var rangeFilter by remember { mutableIntStateOf(2) } // 0: Son 6 Ay, 1: Bu Yıl, 2: Tümü
     var granularity by remember { mutableIntStateOf(0) } // 0: Aylık, 1: Günlük, 2: Yıllık
     var chartMode by remember { mutableIntStateOf(0) } // 0: Çizgi, 1: Sütun
+    var chartMetric by remember { mutableIntStateOf(0) } // 0: TL, 1: Tüketim (GB/kWh/m³)
+    var chartMetricMenuOpen by remember { mutableStateOf(false) }
     var billStatusFilter by remember { mutableStateOf(InstructionStatusFilter.ALL) }
     var showInstructionEditor by remember { mutableStateOf(false) }
     var showContractEndConfirm by remember { mutableStateOf(false) }
@@ -799,65 +804,118 @@ fun RecurringGroupDetailDialog(
                     }
                 }
 
-                // 1) Amount Chart
-                if (!allHidden && !isSalaryGroup && amountPoints.isNotEmpty()) {
-                    ModalSectionCard(accentColor = accentColor) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "$periodTag ${if (isExpense) (if (isEn) "Bill Amount (TL)" else "Fatura Tutarı (TL)") else (if (isEn) "Income Amount (TL)" else "Gelir Tutarı (TL)")}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "${if (isEn) "Avg" else "Ort"}: ${FinanceFormatters.formatMoney(amountPoints.sumOf { it.second } / amountPoints.size)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = accentColor,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                        if (chartMode == 0) {
-                            LineSeriesChart(points = amountPoints, lineColor = accentColor, unitSuffix = "₺")
-                        } else {
-                            SimpleBarChart(bars = amountPoints, barColor = accentColor, unitSuffix = "₺")
-                        }
+                // 1) Unified Dynamic Chart (TL / Consumption Unit dropdown)
+                if (!allHidden && !isSalaryGroup && (amountPoints.isNotEmpty() || isUtility)) {
+                    val showConsumption = isUtility && chartMetric == 1
+                    val activeAccent = if (showConsumption) InfoBlue else accentColor
+                    val activePoints = if (showConsumption) consumptionPoints else amountPoints
+                    val activeUnitSuffix = if (showConsumption) primaryUnit else "₺"
+                    val amountLabel = if (isExpense) {
+                        if (isEn) "TL • Bill" else "TL • Fatura"
+                    } else {
+                        if (isEn) "TL • Income" else "TL • Gelir"
                     }
-                }
+                    val usageLabel = "$primaryUnit • ${if (isEn) "Usage" else "Tüketim"}"
 
-                // 2) Consumption Chart (always shown for utility groups)
-                if (!allHidden && isUtility) {
-                    ModalSectionCard(accentColor = InfoBlue) {
+                    ModalSectionCard(accentColor = activeAccent) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "$periodTag ${if (isEn) "Consumption" else "Tüketim"} ($primaryUnit)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (hasConsumption && consumptionPoints.isNotEmpty()) {
+                            if (isUtility) {
+                                Box {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = activeAccent.copy(alpha = 0.14f),
+                                        border = BorderStroke(1.dp, activeAccent.copy(alpha = 0.35f)),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .clickable { chartMetricMenuOpen = true }
+                                            .testTag("recurring_chart_metric_dropdown")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "$periodTag • ${if (showConsumption) primaryUnit else "TL"}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = activeAccent,
+                                                maxLines = 1
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Rounded.ArrowDropDown,
+                                                contentDescription = if (isEn) "Select chart metric" else "Grafik metriğini seç",
+                                                tint = activeAccent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    DropdownMenu(
+                                        expanded = chartMetricMenuOpen,
+                                        onDismissRequest = { chartMetricMenuOpen = false }
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = amountLabel,
+                                                    fontWeight = if (!showConsumption) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            onClick = {
+                                                chartMetric = 0
+                                                chartMetricMenuOpen = false
+                                            },
+                                            modifier = Modifier.testTag("recurring_chart_metric_tl")
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = usageLabel,
+                                                    fontWeight = if (showConsumption) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            },
+                                            onClick = {
+                                                chartMetric = 1
+                                                chartMetricMenuOpen = false
+                                            },
+                                            modifier = Modifier.testTag("recurring_chart_metric_usage")
+                                        )
+                                    }
+                                }
+                            } else {
                                 Text(
-                                    text = "${if (isEn) "Avg" else "Ort"}: ${"%.1f".format(consumptionPoints.sumOf { it.second } / consumptionPoints.size)} $primaryUnit",
+                                    text = "$periodTag ${if (isExpense) (if (isEn) "Bill Amount (TL)" else "Fatura Tutarı (TL)") else (if (isEn) "Income Amount (TL)" else "Gelir Tutarı (TL)")}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (activePoints.isNotEmpty()) {
+                                val avgText = if (showConsumption) {
+                                    "${"%.1f".format(activePoints.sumOf { it.second } / activePoints.size)} $primaryUnit"
+                                } else {
+                                    FinanceFormatters.formatMoney(activePoints.sumOf { it.second } / activePoints.size)
+                                }
+                                Text(
+                                    text = "${if (isEn) "Avg" else "Ort"}: $avgText",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = InfoBlue,
-                                    fontWeight = FontWeight.SemiBold
+                                    color = activeAccent,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
                             }
                         }
-                        if (hasConsumption && consumptionPoints.isNotEmpty()) {
+                        if (activePoints.isNotEmpty()) {
                             if (chartMode == 0) {
-                                LineSeriesChart(points = consumptionPoints, lineColor = InfoBlue, unitSuffix = primaryUnit)
+                                LineSeriesChart(points = activePoints, lineColor = activeAccent, unitSuffix = activeUnitSuffix)
                             } else {
-                                SimpleBarChart(bars = consumptionPoints, barColor = InfoBlue, unitSuffix = primaryUnit)
+                                SimpleBarChart(bars = activePoints, barColor = activeAccent, unitSuffix = activeUnitSuffix)
                             }
-                        } else {
+                        } else if (showConsumption) {
                             Text(
                                 text = if (isEn) {
                                     "No consumption ($primaryUnit) recorded yet. Tap any bill below to add its usage value."

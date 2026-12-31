@@ -323,4 +323,114 @@ class LocalDocumentOcrParserTest {
         val garbledRes = LocalDocumentOcrParser.parseReceiptFromText(garbled).getOrThrow()
         assertEquals("1343", garbledRes.cardLast4)
     }
+
+    @Test
+    fun parsesIskiWaterBillFromScreenshotAccurately() {
+        val iskiOcr = """
+            iSKİ  DAMLAYA
+            DAMLAYA
+            GELECEK
+            OLUR!
+            Su Protokolü'ne katıl, suyumuzu birlikte koruyalım!
+            suprotokolu.iski.istanbul
+            İSTANBUL BÜYÜKŞEHİR BELEDİYESİ
+            Güzeltepe Mahallesi Osmanpaşa Caddesi No:7 PK:34060
+            Eyüpsultan/İSTANBUL Gaziosmanpaşa V.D. 4810039491
+            Belge Tarihi:
+            07/12/2026
+            Düzenleme Saati:
+            15:28:02
+            OKUMALI NORMAL
+            MÜŞTERİ BİLGİLERİ
+            Sözleşme Numarası  Fatura Numarası
+            AL 65186284 9  3227283268
+            HASAN KAYA
+            ÖDENECEK TUTAR  SON ÖDEME TARİHİ
+            471 TL  17/12/2026
+            OKUMA BİLGİLERİ
+            Okuma Tarihleri  İşaret / Durum  Sayaç Seri No  Okuyucu
+            İlk Okuma  07/11/2026  488 / 11  19846557  261320
+            Son Okuma  07/12/2026  495 / 11  19846557  261320
+            TÜKETİM BİLGİLERİ
+            Su Birim Fiyatı  44.7 TL  Dönem  202611
+            Atık Su Birim Fiyatı  22.32 TL  Fatura Tarihi  07/12/2026
+            Su Bedeli  312.9 TL  Ev/İş Yeri  1 0
+            Atık Su Bedeli  156.24 TL  Gün Sayısı  30
+            Su KDV(%1)  3.13 TL  Toplam M3  7
+            Atık Su KDV(%10)  15.62 TL  Günlük M3  0.23
+            ÇTV  28 TL  Ek M3  0
+            Ön Küsürat  0.7 TL  Fark M3  0
+            İnsani Su Hakkı İnd.  44.7 TL  ÇTV M3  7
+            Dönem Tutarı  471 TL
+            ÖDEME BİLGİLERİ
+            Geçmiş Dönem Borcu  0 TL
+            Teminat Bedeli  0 TL
+        """.trimIndent()
+
+        val result = LocalDocumentOcrParser.parseReceiptFromText(iskiOcr).getOrThrow()
+        assertEquals("Su", result.category)
+        assertEquals("İSKİ", result.utilityProvider)
+        assertEquals("İSKİ Su", result.merchant)
+        assertEquals("TRY", result.currency)
+        assertEquals(471.00, result.totalAmount, 0.01)
+        assertEquals(18.75, result.vatAmount, 0.01)
+        assertEquals(4.15, result.vatRate, 0.02)
+        assertEquals("3227283268", result.invoiceNo)
+        assertEquals("AL 65186284 9", result.contractNo)
+        assertEquals("19846557", result.installationNo)
+        assertEquals(7.0, result.consumptionAmount ?: 0.0, 0.01)
+        assertEquals("m³", result.consumptionUnit)
+        assertEquals(30, result.readingDays)
+        assertEquals("07.12.2026", result.dateText)
+        assertEquals("15:28", result.timeText)
+        assertTrue(result.isRegular)
+
+        // Standalone VAT row must never appear as a product item
+        assertFalse(result.lineItems.any { it.name.contains("KDV", ignoreCase = true) })
+        assertTrue(result.lineItems.any { it.name.contains("Su Bedeli", ignoreCase = true) && it.totalPrice == 312.9 })
+        assertTrue(result.lineItems.any { it.name.contains("Atık Su Bedeli", ignoreCase = true) && it.totalPrice == 156.24 })
+        assertTrue(result.lineItems.any { it.name.contains("ÇTV", ignoreCase = true) && it.totalPrice == 28.0 })
+        assertTrue(result.lineItems.any { it.isDiscount && it.totalPrice == -44.7 })
+    }
+
+    @Test
+    fun parsesGasAndElectricUtilityBillsAccurately() {
+        val igdasOcr = """
+            İGDAŞ İstanbul Gaz Dağıtım A.Ş.
+            Fatura Tarihi: 10.12.2026
+            Fatura No: IGD2026000456123
+            Tüketim: 112.5 sm3
+            Gün Sayısı: 31
+            Tüketim Bedeli 1.250 TL
+            Hesaplanan KDV 208,33 TL
+            Ödenecek Tutar 1.250 TL
+        """.trimIndent()
+        val igdas = LocalDocumentOcrParser.parseReceiptFromText(igdasOcr).getOrThrow()
+        assertEquals("Doğalgaz", igdas.category)
+        assertEquals("İGDAŞ", igdas.utilityProvider)
+        assertEquals(1250.0, igdas.totalAmount, 0.01)
+        assertEquals(208.33, igdas.vatAmount, 0.01)
+        assertEquals("IGD2026000456123", igdas.invoiceNo)
+        assertEquals(112.5, igdas.consumptionAmount ?: 0.0, 0.01)
+        assertTrue(igdas.isRegular)
+
+        val enerjisaOcr = """
+            ENERJİSA İSTANBUL ANADOLU YAKASI ELEKTRİK PERAKENDE SATIŞ A.Ş.
+            Fatura Tarihi: 05/12/2026
+            Fatura No: ENR2026998877665
+            Toplam Tüketim: 215 kWh
+            Enerji Tüketim Bedeli 640,50 TL
+            Dağıtım Bedeli 180,00 TL
+            KDV %10  74,59 TL
+            Ödenecek Tutar  820,50 TL
+        """.trimIndent()
+        val elec = LocalDocumentOcrParser.parseReceiptFromText(enerjisaOcr).getOrThrow()
+        assertEquals("Elektrik", elec.category)
+        assertEquals("Enerjisa", elec.utilityProvider)
+        assertEquals(820.50, elec.totalAmount, 0.01)
+        assertEquals(74.59, elec.vatAmount, 0.01)
+        assertEquals(215.0, elec.consumptionAmount ?: 0.0, 0.01)
+        assertEquals("kWh", elec.consumptionUnit)
+        assertTrue(elec.isRegular)
+    }
 }

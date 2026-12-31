@@ -370,6 +370,7 @@ fun ReminderType.localizedLabel(lang: AppLanguage): String = if (lang == AppLang
     ReminderType.SALARY_CHECK -> "Salary Check"
     ReminderType.AUTO_TRANSFER -> "Auto Transfer"
     ReminderType.RAISE_CHECK -> "Raise Check"
+    ReminderType.RATE_ALERT -> "Rate Alert"
     ReminderType.AI_ANOMALY -> "AI Suggestion"
 }
 

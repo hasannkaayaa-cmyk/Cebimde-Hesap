@@ -22,7 +22,9 @@ data class ReceiptCandidate(
     val receiptHash: String = "",
     val dateEpoch: Long? = null,
     val timeText: String = "",
-    val lineItems: List<ReceiptLineItem> = emptyList()
+    val lineItems: List<ReceiptLineItem> = emptyList(),
+    val contractNo: String = "",
+    val isRecurring: Boolean = false
 )
 
 data class DuplicateMatchResult(
@@ -56,6 +58,22 @@ object ReceiptDuplicateMatcher {
         "kg", "ad", "adet", "gr", "g", "lt", "l", "ml", "fiy", "fiyat", "fiyati", "tl",
         "kdv", "x", "pk", "pkt", "paket"
     )
+
+    private val UTILITY_PROVIDER_TOKENS = setOf(
+        "iski", "aski", "izsu", "buski", "meski", "asat", "saski", "koski", "gaski",
+        "teski", "deski", "maski", "kaski", "hatsu", "diski", "tiski", "muski", "suski", "baski",
+        "igdas", "baskentgaz", "izgaz", "izmirgaz", "bursagaz", "esgaz", "enerya", "palgaz", "samgaz",
+        "enerjisa", "bedas", "ayedas", "gdz", "gediz", "sepas", "toroslar", "aydem", "oedas",
+        "uedas", "medas", "yedas", "dedas", "tredas", "coruh", "tedas",
+        "superonline", "kablonet", "turksat", "turknet", "millenicom", "netspeed",
+        "turkcell", "vodafone", "bimcell", "pttcell", "netgsm", "ttnet"
+    )
+
+    private fun isUtilityPair(merchantA: String, merchantB: String): Boolean {
+        val tokA = normalizeMerchantTokens(merchantA).toSet()
+        val tokB = normalizeMerchantTokens(merchantB).toSet()
+        return tokA.any { it in UTILITY_PROVIDER_TOKENS && it in tokB }
+    }
 
     fun findDuplicate(
         candidate: ReceiptCandidate,
@@ -93,7 +111,14 @@ object ReceiptDuplicateMatcher {
             abs(candidate.totalAmount - target.totalAmount) <= max(0.05, target.totalAmount * 0.002)
         val merchantMatches = merchantsMatch(candidate.merchant, target.merchant)
         val sameDay = areSameCalendarDay(candidate.dateEpoch, target.dateEpoch, timeZoneId)
-        val closeDate = areWithinDays(candidate.dateEpoch, target.dateEpoch, maxDays = 45)
+        val bothHaveDates = candidate.dateEpoch != null && target.dateEpoch != null
+        val isUtilityOrRecurring = isUtilityPair(candidate.merchant, target.merchant) ||
+            candidate.isRecurring || target.isRecurring
+        val utilityCloseDate = isUtilityOrRecurring &&
+            areWithinDays(candidate.dateEpoch, target.dateEpoch, maxDays = 14)
+        val sameBillingWindow = !bothHaveDates || sameDay || utilityCloseDate
+        val retailItemsCloseDate = !bothHaveDates || sameDay ||
+            areWithinDays(candidate.dateEpoch, target.dateEpoch, maxDays = 2)
         val conflictingInvoices = candInv.length >= 4 && targInv.length >= 4 && candInv != targInv
 
         // 1. Exact invoice / receipt number match (guarded for short daily-resetting FİŞ NOs like "0175")
@@ -108,8 +133,8 @@ object ReceiptDuplicateMatcher {
                     matchedAmount = target.totalAmount,
                     matchedCurrency = normalizeCurrency(target.currency),
                     matchedDateEpoch = target.dateEpoch,
-                    reasonTr = "Aynı fiş/fatura numarası tespit edildi (#$label).",
-                    reasonEn = "Same receipt/invoice number detected (#$label)."
+                    reasonTr = "Bu fatura zaten işlendi — aynı fiş/fatura no (#$label).",
+                    reasonEn = "This bill is already recorded — same receipt/invoice no (#$label)."
                 )
             }
         }
@@ -119,15 +144,22 @@ object ReceiptDuplicateMatcher {
         val targItems = target.lineItems.filter { abs(it.totalPrice) > 0.001 }
         val bothHaveItems = candItems.isNotEmpty() && targItems.isNotEmpty()
 
+        // Guard: fixed-amount recurring/utility bills (e.g., Internet/Phone/TV/Water) often share
+        // identical contractNo, amount, and line items across months. When invoice numbers are
+        // missing and dates clearly belong to different billing cycles, NEVER flag as duplicate.
+        if (bothHaveDates && isUtilityOrRecurring && !sameBillingWindow) {
+            return null
+        }
+
         if (amountMatches && bothHaveItems) {
             val itemStats = compareLineItems(candItems, targItems)
             val maxCount = max(candItems.size, targItems.size)
             val sizeDiff = abs(candItems.size - targItems.size)
+            val itemsDateOk = if (isUtilityOrRecurring) sameBillingWindow else retailItemsCloseDate
 
-            val isItemDuplicate = when {
+            val isItemDuplicate = itemsDateOk && when {
                 maxCount == 1 -> itemStats.matchedCount == 1 &&
                     itemStats.avgNameSim >= 0.60 &&
-                    (closeDate || candidate.dateEpoch == null || target.dateEpoch == null) &&
                     !conflictingInvoices
                 maxCount == 2 -> itemStats.matchedCount == 2 &&
                     (!conflictingInvoices || itemStats.avgNameSim >= 0.85)
@@ -147,18 +179,21 @@ object ReceiptDuplicateMatcher {
                     matchedDateEpoch = target.dateEpoch,
                     matchedItemCount = shownMatched,
                     totalComparedItems = maxCount,
-                    reasonTr = "Aynı toplam tutar ve $shownMatched/$maxCount ürün ile fiyatları eşleşti (%$pct).",
-                    reasonEn = "Same total amount and $shownMatched/$maxCount products & prices matched ($pct%)."
+                    reasonTr = "Bu fatura zaten işlendi — aynı tutar ve $shownMatched/$maxCount ürün eşleşti (%$pct).",
+                    reasonEn = "This bill is already recorded — same total and $shownMatched/$maxCount items matched ($pct%)."
                 )
             }
 
-            // If both receipts have distinct product lists that do NOT match, avoid false positive
-            // from same merchant + same amount + same day (unless invoices literally matched above).
-            return null
+            // For utility bills, Gemini vs offline OCR may summarize charge lines differently.
+            // Fall through when both represent the same utility provider & amount within 14 days.
+            if (!isUtilityOrRecurring) {
+                return null
+            }
         }
 
-        // 3. Exact hash match (only when invoices do not conflict)
+        // 3. Exact hash match (only when invoices do not conflict and dates match/are absent)
         if (!conflictingInvoices &&
+            (!bothHaveDates || sameDay) &&
             candidate.receiptHash.isNotBlank() &&
             target.receiptHash.isNotBlank() &&
             candidate.receiptHash == target.receiptHash
@@ -170,14 +205,14 @@ object ReceiptDuplicateMatcher {
                 matchedAmount = target.totalAmount,
                 matchedCurrency = normalizeCurrency(target.currency),
                 matchedDateEpoch = target.dateEpoch,
-                reasonTr = "Aynı fiş özeti (firma, tutar ve tarih) daha önce kaydedilmiş.",
-                reasonEn = "Same receipt fingerprint (merchant, amount, and date) is already saved."
+                reasonTr = "Bu fatura zaten işlendi — aynı fiş özeti (firma, tutar ve tarih) kayıtlı.",
+                reasonEn = "This bill is already recorded — same fingerprint (merchant, amount, date)."
             )
         }
 
         // 4. Fallback when invoice numbers or line items are missing:
-        // same total + same merchant + same calendar day (stronger if time also matches).
-        if (!conflictingInvoices && amountMatches && merchantMatches && sameDay) {
+        // same total + same merchant + same calendar day (or within 14 days for utility issue vs payment dates).
+        if (!conflictingInvoices && amountMatches && merchantMatches && (sameDay || utilityCloseDate)) {
             val sameTime = timesClose(candidate.timeText, target.timeText)
             return DuplicateMatchResult(
                 kind = DuplicateMatchKind.AMOUNT_MERCHANT_DATE,
@@ -186,16 +221,31 @@ object ReceiptDuplicateMatcher {
                 matchedAmount = target.totalAmount,
                 matchedCurrency = normalizeCurrency(target.currency),
                 matchedDateEpoch = target.dateEpoch,
-                reasonTr = if (sameTime) {
-                    "Fiş no olmasa da aynı firma, tutar, tarih ve saatle kayıtlı."
-                } else {
-                    "Fiş no olmasa da aynı firma, aynı toplam tutar ve aynı tarihte kayıtlı."
+                reasonTr = when {
+                    sameTime -> "Bu fatura zaten işlendi — aynı firma, tutar, tarih ve saatle kayıtlı."
+                    sameDay -> "Bu fatura zaten işlendi — aynı firma, tutar ve tarihte kayıtlı."
+                    else -> "Bu fatura zaten işlendi — aynı kurum ve tutarda yakın tarihli kayıt mevcut."
                 },
-                reasonEn = if (sameTime) {
-                    "Already saved with the same merchant, total, date, and time."
-                } else {
-                    "Already saved with the same merchant, total amount, and date."
+                reasonEn = when {
+                    sameTime -> "This bill is already recorded — same merchant, total, date, and time."
+                    sameDay -> "This bill is already recorded — same merchant, total amount, and date."
+                    else -> "This bill is already recorded — same provider and amount around this date."
                 }
+            )
+        }
+
+        // 5. Fallback for OCR merchant misreads: exact same calendar day + exact total amount
+        // (only when invoice numbers do not conflict and line items did not already mismatch).
+        if (!conflictingInvoices && !bothHaveItems && amountMatches && sameDay && candidate.totalAmount >= 50.0) {
+            return DuplicateMatchResult(
+                kind = DuplicateMatchKind.AMOUNT_MERCHANT_DATE,
+                matchedId = target.id,
+                matchedTitle = target.merchant,
+                matchedAmount = target.totalAmount,
+                matchedCurrency = normalizeCurrency(target.currency),
+                matchedDateEpoch = target.dateEpoch,
+                reasonTr = "Bu fatura işlenmiş olabilir — aynı tarih ve tutarda kayıt bulundu (${target.merchant}).",
+                reasonEn = "This bill may already be recorded — matching date and amount found (${target.merchant})."
             )
         }
 

@@ -1,20 +1,12 @@
 package com.example.data
 
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.Build
-import android.provider.Settings
-import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
-import java.io.FileOutputStream
 import java.net.URI
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppReleaseInfo(
@@ -56,26 +48,6 @@ sealed class AppUpdateCheckResult {
     ) : AppUpdateCheckResult()
 }
 
-sealed class ApkDownloadState {
-    data object Idle : ApkDownloadState()
-    data class Downloading(
-        val bytesRead: Long,
-        val totalBytes: Long
-    ) : ApkDownloadState() {
-        val progress: Float?
-            get() = if (totalBytes > 0L) (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
-    }
-    data class ReadyToInstall(
-        val apkFile: File,
-        val versionLabel: String,
-        val needsPermission: Boolean
-    ) : ApkDownloadState()
-    data class Failed(
-        val messageTr: String,
-        val messageEn: String
-    ) : ApkDownloadState()
-}
-
 object AppUpdateChecker {
 
     const val AUTO_CHECK_INTERVAL_MS: Long = 12L * 60L * 60L * 1000L // 12 hours
@@ -84,15 +56,6 @@ object AppUpdateChecker {
         OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-    }
-
-    private val downloadClient: OkHttpClient by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(120, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -148,7 +111,6 @@ object AppUpdateChecker {
                 reasonEn = "Please enter a valid https:// URL."
             )
 
-        // If user pasted a direct .apk URL, avoid loading the binary into memory as JSON.
         if (isDirectApkUrl(safeUrl)) {
             return@withContext AppUpdateCheckResult.DirectDownloadLink(
                 url = safeUrl,
@@ -229,116 +191,6 @@ object AppUpdateChecker {
         }
     }
 
-    /**
-     * Streams an APK from a validated HTTPS URL into `cacheDir/updates/`, verifies ZIP/APK magic bytes
-     * (and optional SHA-256 digest from manifest), and reports download progress.
-     */
-    suspend fun downloadApk(
-        context: Context,
-        rawUrl: String,
-        versionLabel: String,
-        expectedSha256: String = "",
-        onProgress: (ApkDownloadState.Downloading) -> Unit
-    ): ApkDownloadState = withContext(Dispatchers.IO) {
-        val safeUrl = normalizeHttpsUrl(rawUrl)
-            ?: return@withContext ApkDownloadState.Failed(
-                messageTr = "İndirme adresi geçerli bir https:// bağlantısı değil.",
-                messageEn = "Download URL must be a valid https:// link."
-            )
-
-        val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-        // Clean previous APKs / temp files to save storage.
-        updatesDir.listFiles()?.forEach { runCatching { it.delete() } }
-
-        val safeVersion = versionLabel.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "latest" }
-        val tmpFile = File(updatesDir, "cebimde_hesap_$safeVersion.apk.tmp")
-        val targetFile = File(updatesDir, "cebimde_hesap_$safeVersion.apk")
-
-        val request = Request.Builder()
-            .url(safeUrl)
-            .header("Accept", "application/vnd.android.package-archive, application/octet-stream, */*")
-            .header("User-Agent", "CebimdeHesap-Android")
-            .get()
-            .build()
-
-        runCatching {
-            downloadClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    return@withContext ApkDownloadState.Failed(
-                        messageTr = "APK indirilemedi (HTTP ${response.code}).",
-                        messageEn = "APK download failed (HTTP ${response.code})."
-                    )
-                }
-                val body = response.body
-                    ?: return@withContext ApkDownloadState.Failed(
-                        messageTr = "İndirme yanıtı boş geldi.",
-                        messageEn = "Empty download response body."
-                    )
-
-                val totalBytes = body.contentLength()
-                val digest = if (expectedSha256.isNotBlank()) MessageDigest.getInstance("SHA-256") else null
-                var bytesReadTotal = 0L
-                var lastReportedBytes = 0L
-
-                body.byteStream().use { input ->
-                    FileOutputStream(tmpFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            digest?.update(buffer, 0, read)
-                            bytesReadTotal += read
-                            if (bytesReadTotal - lastReportedBytes >= 64 * 1024 || bytesReadTotal == totalBytes) {
-                                lastReportedBytes = bytesReadTotal
-                                onProgress(ApkDownloadState.Downloading(bytesReadTotal, totalBytes))
-                            }
-                        }
-                        output.flush()
-                    }
-                }
-
-                if (!hasZipMagicBytes(tmpFile)) {
-                    runCatching { tmpFile.delete() }
-                    return@withContext ApkDownloadState.Failed(
-                        messageTr = "İndirilen dosya geçerli bir APK değil. Lütfen doğrudan .apk indirme bağlantısı kullanın.",
-                        messageEn = "Downloaded file is not a valid APK. Please use a direct .apk download link."
-                    )
-                }
-
-                if (digest != null) {
-                    val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-                    val cleanExpected = expectedSha256.trim().lowercase()
-                    if (!actualSha.equals(cleanExpected, ignoreCase = true)) {
-                        runCatching { tmpFile.delete() }
-                        return@withContext ApkDownloadState.Failed(
-                            messageTr = "Güvenlik doğrulaması başarısız (SHA-256 uyuşmuyor).",
-                            messageEn = "Integrity verification failed (SHA-256 mismatch)."
-                        )
-                    }
-                }
-
-                if (targetFile.exists()) targetFile.delete()
-                if (!tmpFile.renameTo(targetFile)) {
-                    tmpFile.copyTo(targetFile, overwrite = true)
-                    tmpFile.delete()
-                }
-
-                ApkDownloadState.ReadyToInstall(
-                    apkFile = targetFile,
-                    versionLabel = versionLabel,
-                    needsPermission = !canInstallPackages(context)
-                )
-            }
-        }.getOrElse { err ->
-            runCatching { tmpFile.delete() }
-            ApkDownloadState.Failed(
-                messageTr = "İndirme hatası: ${err.localizedMessage ?: "Bağlantı kesildi"}",
-                messageEn = "Download error: ${err.localizedMessage ?: "Connection interrupted"}"
-            )
-        }
-    }
-
     internal fun hasZipMagicBytes(file: File): Boolean {
         if (!file.exists() || file.length() < 4L) return false
         return runCatching {
@@ -346,51 +198,12 @@ object AppUpdateChecker {
                 val header = ByteArray(4)
                 val read = input.read(header)
                 read == 4 &&
-                    header[0] == 0x50.toByte() && // 'P'
-                    header[1] == 0x4B.toByte() && // 'K'
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
                     header[2] == 0x03.toByte() &&
                     header[3] == 0x04.toByte()
             }
         }.getOrDefault(false)
-    }
-
-    fun canInstallPackages(context: Context): Boolean {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.packageManager.canRequestPackageInstalls()
-        } else {
-            true
-        }
-    }
-
-    fun unknownSourcesSettingsIntent(context: Context): Intent {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:${context.packageName}")
-            )
-        } else {
-            Intent(Settings.ACTION_SECURITY_SETTINGS)
-        }
-    }
-
-    fun launchApkInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
-        check(apkFile.exists() && apkFile.length() > 0L) {
-            "İndirilen APK dosyası bulunamadı."
-        }
-        check(canInstallPackages(context)) {
-            "Kurulum için önce 'Bilinmeyen uygulamaları yükle' iznini verin."
-        }
-        val uri = FileProvider.getUriForFile(
-            context,
-            "${context.packageName}.fileprovider",
-            apkFile
-        )
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(intent)
     }
 
     fun formatBytes(bytes: Long): String {
@@ -401,15 +214,9 @@ object AppUpdateChecker {
         return String.format(java.util.Locale.US, "%.1f MB", mb)
     }
 
-    /**
-     * Parses either:
-     * 1) Custom JSON manifest: `{ "versionCode": 71, "versionName": "71.0", "downloadUrl": "https://...", "notes": "...", "sha256": "..." }`
-     * 2) GitHub Releases API JSON: `{ "tag_name": "v71.0", "html_url": "https://...", "body": "...", "assets": [...] }`
-     */
     internal fun parseReleaseManifestJson(json: String, fallbackUrl: String): AppReleaseInfo? {
         val obj = runCatching { JSONObject(json) }.getOrNull() ?: return null
 
-        // GitHub Releases format detection
         if (obj.has("tag_name") || obj.has("html_url")) {
             val tagName = obj.optString("tag_name", "").trim()
             val versionName = tagName.ifBlank { obj.optString("name", "").trim() }
@@ -439,7 +246,6 @@ object AppUpdateChecker {
             )
         }
 
-        // Custom JSON manifest format
         val rawCode = obj.optInt("versionCode", -1).takeIf { it > 0 }
         val versionName = obj.optString("versionName", "")
             .ifBlank { obj.optString("version", "") }

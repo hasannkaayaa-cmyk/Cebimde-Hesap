@@ -193,6 +193,32 @@ object LocalFinanceAnalyzer {
      * Scans active transactions, debts, and accounts locally for common entry errors,
      * duplicates, outliers, and balance/debt inconsistencies.
      */
+    /**
+     * Produces a stable, comma-free signature for a transaction so dismissed anomalies stay suppressed
+     * even if the record ID changes during restore/import.
+     */
+    fun anomalySignatureForTx(tx: FinanceTransaction): String {
+        val normTitle = tx.title.trim().lowercase(trLocale).replace(Regex("[^a-z0-9çğıöşü]+"), "_").take(32)
+        val normCat = tx.category.trim().lowercase(trLocale).replace(Regex("[^a-z0-9çğıöşü]+"), "_").take(20)
+        val cents = kotlin.math.round(tx.amountTry * 100.0).toLong()
+        val dayBucket = tx.paymentDateEpoch / 86_400_000L
+        return "TXSIG:$normTitle|$normCat|$cents|$dayBucket"
+    }
+
+    /**
+     * Produces a collision-resistant, comma-free signature for an anomaly finding.
+     * Hashes the full normalized text before truncating so long merchant names with different amounts never collide.
+     */
+    fun anomalySignatureForFinding(finding: AiAnomalyFinding): String {
+        val normalized = "${finding.title}|${finding.summaryLine}"
+            .trim()
+            .lowercase(trLocale)
+            .replace(Regex("[^a-z0-9çğıöşü]+"), "_")
+            .trim('_')
+        val hash = normalized.hashCode().toUInt().toString(16)
+        return "FSIG:${finding.targetType}|${normalized.take(48)}_$hash"
+    }
+
     fun detectWrongEntryOffline(
         transactions: List<FinanceTransaction>,
         debts: List<DebtRecord>,
@@ -269,25 +295,32 @@ object LocalFinanceAnalyzer {
             }
         }
 
-        // 6. Possible duplicate transaction (same title + same amount within 24 hours)
-        val sortedByTime = activeTxs.sortedByDescending { it.paymentDateEpoch }
+        // 6. Possible duplicate transaction (same title + same amount + same billing/invoice date within 24 hours,
+        // ignoring pairs with conflicting invoice numbers or different invoice dates such as monthly bills).
+        val sortedByTime = activeTxs.sortedByDescending { it.effectiveBillingDateEpoch() }
         for (i in sortedByTime.indices) {
             val a = sortedByTime[i]
-            val titleA = a.title.trim().lowercase()
+            val dateA = a.effectiveBillingDateEpoch()
+            val titleA = a.title.trim().lowercase(trLocale)
+            val invA = a.invoiceNo.orEmpty().trim().uppercase(trLocale).replace(Regex("[^A-Z0-9]"), "")
             if (titleA.length < 3) continue
             for (j in i + 1 until minOf(i + 15, sortedByTime.size)) {
                 val b = sortedByTime[j]
-                if (abs(a.paymentDateEpoch - b.paymentDateEpoch) > 24L * 3600L * 1000L) break
+                val dateB = b.effectiveBillingDateEpoch()
+                if (abs(dateA - dateB) > 24L * 3600L * 1000L) break
+                val invB = b.invoiceNo.orEmpty().trim().uppercase(trLocale).replace(Regex("[^A-Z0-9]"), "")
+                val differentInvoices = invA.length >= 4 && invB.length >= 4 && invA != invB
+                if (differentInvoices) continue
                 if (a.kind == b.kind &&
-                    titleA == b.title.trim().lowercase() &&
+                    titleA == b.title.trim().lowercase(trLocale) &&
                     abs(a.amountTry - b.amountTry) < 0.01
                 ) {
                     return AiAnomalyFinding(
                         transactionId = a.id,
                         targetType = "TX",
                         title = "Olası Çift Kayıt (Yerel)",
-                        summaryLine = "${a.title} • ${FinanceFormatters.formatMoney(a.amountTry)} • ${FinanceFormatters.formatDate(a.paymentDateEpoch)}",
-                        reason = "24 saat içinde aynı başlık ve tutarda birden fazla işlem bulundu."
+                        summaryLine = "${a.title} • ${FinanceFormatters.formatMoney(a.amountTry)} • ${FinanceFormatters.formatDate(dateA)}",
+                        reason = "Aynı fatura tarihi ve tutarda (24 saat içinde) birden fazla işlem bulundu."
                     )
                 }
             }

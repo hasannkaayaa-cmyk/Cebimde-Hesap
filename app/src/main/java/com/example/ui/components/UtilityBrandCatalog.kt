@@ -269,25 +269,57 @@ object UtilityBrandCatalog {
         extraHint: String = ""
     ): DetectedUtilityInfo? {
         val normalizedCat = normalizeUtilityCategory(categoryHint)
-        val combinedRaw = listOfNotNull(explicitProvider, merchantOrTitle, extraHint).joinToString(" ")
-        val combinedNorm = normalizeTr(combinedRaw)
+        val primaryNorm = normalizeTr(listOfNotNull(explicitProvider, merchantOrTitle).joinToString(" "))
+        val extraNorm = normalizeTr(extraHint)
+        val combinedNorm = listOf(primaryNorm, extraNorm).filter { it.isNotBlank() }.joinToString(" ")
 
-        val internetHint = listOf("fiber", "ev internet", "evde internet", "adsl", "vdsl", "kablonet", "superonline", "turknet", "ttnet", "gigafiber", "genişbant", "genisbant")
-            .any { combinedNorm.contains(normalizeTr(it)) }
-        val mobileHint = listOf("mobil", "cep telefon", "gsm", "faturalı hat", "faturali hat", "tarife", "sms", "dakika")
-            .any { combinedNorm.contains(normalizeTr(it)) }
-
-        // Check explicit provider or merchant against Turkish utility aliases
-        val matchedAlias = providerAliases.firstOrNull { pa ->
-            pa.aliases.any { alias ->
-                val nAlias = normalizeTr(alias)
-                if (!nAlias.contains(' ') && nAlias.length <= 7) {
-                    Regex("(^|[^a-z0-9])${Regex.escape(nAlias)}([^a-z0-9]|$)").containsMatchIn(combinedNorm)
-                } else {
-                    combinedNorm.contains(nAlias)
-                }
-            }
+        fun matchesAlias(haystack: String, alias: String): Boolean {
+            if (haystack.isBlank()) return false
+            val nAlias = normalizeTr(alias)
+            if (nAlias.isBlank()) return false
+            return Regex("(^|[^a-z0-9])${Regex.escape(nAlias)}([^a-z0-9]|$)").containsMatchIn(haystack)
         }
+
+        val waterDocHint = listOf(
+            "su bedeli", "atik su", "insani su hakki", "su birim fiyat", "su kdv",
+            "su ve kanalizasyon", "su idaresi", "su faturasi", "suprotokolu"
+        ).any { combinedNorm.contains(it) }
+        val gasDocHint = listOf(
+            "dogalgaz", "dogal gaz", "gaz dagitim", "sm3", "kalorifik", "duzeltilmis hacim",
+            "tuketim bedeli sm3", "dogalgaz tuketim"
+        ).any { combinedNorm.contains(it) }
+        val electricDocHint = listOf(
+            "elektrik", "kwh", "aktif enerji", "perakende satis", "dagitim bedeli",
+            "gunduz tuketim", "puant", "gece tuketim"
+        ).any { combinedNorm.contains(it) }
+        val internetHint = listOf("fiber", "ev internet", "evde internet", "adsl", "vdsl", "kablonet", "superonline", "turknet", "ttnet", "gigafiber", "genisbant")
+            .any { combinedNorm.contains(it) }
+        val mobileHint = listOf("mobil", "cep telefon", "gsm", "faturali hat", "tarife", "sms", "dakika")
+            .any { combinedNorm.contains(it) }
+
+        fun pickAlias(haystack: String, preferredCategory: String? = null): ProviderAlias? {
+            if (haystack.isBlank()) return null
+            val matches = providerAliases.filter { pa -> pa.aliases.any { matchesAlias(haystack, it) } }
+            if (matches.isEmpty()) return null
+            if (preferredCategory != null) {
+                matches.firstOrNull { it.category == preferredCategory }?.let { return it }
+            }
+            return matches.first()
+        }
+
+        val docPreferredCategory = when {
+            waterDocHint && !gasDocHint && !electricDocHint -> "Su"
+            gasDocHint && !waterDocHint && !electricDocHint -> "Doğalgaz"
+            electricDocHint && !waterDocHint && !gasDocHint -> "Elektrik"
+            internetHint && !waterDocHint && !gasDocHint && !electricDocHint -> "İnternet"
+            mobileHint && !waterDocHint && !gasDocHint && !electricDocHint -> "Telefon"
+            else -> null
+        }
+
+        // Priority 1: explicit provider or merchant header text (avoids tax-office/address false matches)
+        // Priority 2: full body text, disambiguated by consumption/billing keywords
+        val matchedAlias = pickAlias(primaryNorm, docPreferredCategory)
+            ?: pickAlias(extraNorm, docPreferredCategory)
 
         if (matchedAlias != null) {
             val resolvedCategory = when {
@@ -306,9 +338,9 @@ object UtilityBrandCatalog {
 
         // Keyword fallback when brand is regional/custom
         val keywordCat = when {
-            combinedNorm.contains("dogalgaz") || combinedNorm.contains("dogal gaz") || combinedNorm.contains("gaz dagitim") || combinedNorm.contains("sm3") -> "Doğalgaz"
-            combinedNorm.contains("elektrik") || combinedNorm.contains("perakende satis") || combinedNorm.contains("kwh") || combinedNorm.contains("enerji a.s") -> "Elektrik"
-            combinedNorm.contains("su ve kanalizasyon") || combinedNorm.contains("su idaresi") || combinedNorm.contains("su faturasi") || Regex("(^|[^a-z0-9])iski([^a-z0-9]|$)").containsMatchIn(combinedNorm) -> "Su"
+            waterDocHint -> "Su"
+            gasDocHint -> "Doğalgaz"
+            electricDocHint || combinedNorm.contains("enerji a.s") -> "Elektrik"
             internetHint -> "İnternet"
             mobileHint -> "Telefon"
             isUtilityCategory(normalizedCat) -> normalizedCat

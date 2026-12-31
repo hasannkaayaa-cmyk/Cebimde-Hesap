@@ -972,7 +972,12 @@ class AiFinanceRepository {
                     (tx.accountId.isNullOrBlank() || tx.accountId !in activeAccountIds) &&
                     tx.cardLast4.isNullOrBlank()
                 val assignFlag = if (isUnassigned) "ATANMAMIŞ" else "ATANMIŞ"
-                allLines += "TYPE=TX | ID=${tx.id} | Tür=${tx.kind} | Başlık=${tx.title} | Kategori=${tx.category} | Tutar=${tx.amountTry} TRY | KDV=${tx.vatRate}% | Hesap=$assignFlag | Tarih=${FinanceFormatters.formatDate(tx.paymentDateEpoch)}"
+                val invDateStr = FinanceFormatters.formatDate(tx.effectiveBillingDateEpoch())
+                val payDateStr = FinanceFormatters.formatDate(tx.paymentDateEpoch)
+                val invNoStr = tx.invoiceNo?.takeIf { it.isNotBlank() } ?: "-"
+                val contractStr = tx.contractNo?.takeIf { it.isNotBlank() } ?: "-"
+                val regFlag = if (tx.regular || tx.autoPay) "EVET" else "HAYIR"
+                allLines += "TYPE=TX | ID=${tx.id} | Tür=${tx.kind} | Başlık=${tx.title} | Kategori=${tx.category} | Tutar=${tx.amountTry} TRY | KDV=${tx.vatRate}% | Hesap=$assignFlag | Düzenli=$regFlag | FaturaNo=$invNoStr | SözleşmeNo=$contractStr | FaturaTarihi=$invDateStr | ÖdemeTarihi=$payDateStr"
             }
             activeDebts.forEach { d ->
                 validTargetIds[d.id] = "DEBT"
@@ -1000,6 +1005,7 @@ class AiFinanceRepository {
                         Kategori ile tutar/başlık uyumsuzluğu, gelir-gider tersliği, aşırı yüksek/sıfır hatalı tutar,
                         herhangi bir karta veya hesaba atanmamış gelir/gider (Hesap=ATANMAMIŞ),
                         kalan borcun ilk tutardan büyük olması veya bariz yanlış işleme varsa bildir.
+                        ÖNEMLİ MÜKERRER/ÇİFT KAYIT KURALI: FaturaNo veya SözleşmeNo eksikse, yalnızca hem toplam tutar hem de FaturaTarihi aynıysa çift kayıt şüphesi bildir. Sabit tutarlı düzenli faturalarda (ör. İnternet, Telefon, TV, Abonelik, Kira) SözleşmeNo ve tutar aynı olsa bile FaturaTarihi farklıysa (ör. farklı aylar/dönemler) bunları KESİNLİKLE çift kayıt/hata olarak bildirme.
                         Her şey normal görünüyorsa hasAnomaly=false döndür.
                         Kayıtlar:
                         ${chunk.joinToString("\n")}

@@ -1060,10 +1060,22 @@ fun ReportAiScreen(
                                 }
                                 Text(finding.reason, style = MaterialTheme.typography.bodySmall)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(onClick = { onJumpToTransaction(finding.transactionId) }) {
+                                    Button(onClick = {
+                                        onJumpToTransaction(finding.transactionId)
+                                        viewModel.markAnomalyAsValid(
+                                            transactionId = finding.transactionId,
+                                            silent = true,
+                                            explicitFinding = finding
+                                        )
+                                    }) {
                                         Text(strings.editButton)
                                     }
-                                    OutlinedButton(onClick = { viewModel.markAnomalyAsValid(finding.transactionId) }) {
+                                    OutlinedButton(onClick = {
+                                        viewModel.markAnomalyAsValid(
+                                            transactionId = finding.transactionId,
+                                            explicitFinding = finding
+                                        )
+                                    }) {
                                         Text(strings.correctButton)
                                     }
                                 }
@@ -1230,7 +1242,15 @@ fun ReportAiScreen(
                         onClick = onOpenAiChat,
                         modifier = Modifier.fillMaxWidth().height(48.dp)
                     ) {
-                        Text(if (isEn) "Open AI Chat Assistant" else "Yapay Zekâ Sohbet Penceresini Aç")
+                        val savedCount = (chatMessages.size - 1).coerceAtLeast(0)
+                        Text(
+                            when {
+                                savedCount > 0 && isEn -> "Open AI Chat ($savedCount saved)"
+                                savedCount > 0 -> "Yapay Zekâ Sohbet ($savedCount kayıtlı mesaj)"
+                                isEn -> "Open AI Chat Assistant"
+                                else -> "Yapay Zekâ Sohbet Penceresini Aç"
+                            }
+                        )
                     }
                 }
             }

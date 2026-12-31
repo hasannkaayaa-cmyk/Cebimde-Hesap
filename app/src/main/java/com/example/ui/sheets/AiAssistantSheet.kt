@@ -20,6 +20,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.TipsAndUpdates
 import androidx.compose.material3.AssistChip
@@ -98,6 +99,30 @@ fun AiAssistantSheet(
                 .heightIn(max = 580.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (messages.size > 1) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = if (isEn) "Saved history • ${messages.size - 1} messages" else "Kayıtlı geçmiş • ${messages.size - 1} mesaj",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(
+                        onClick = { viewModel.clearAiChatHistory() },
+                        modifier = Modifier.testTag("ai_clear_chat_history_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DeleteOutline,
+                            contentDescription = if (isEn) "Clear chat history" else "Sohbet geçmişini temizle",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -168,11 +193,21 @@ fun AiAssistantSheet(
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Button(onClick = {
                                         onJumpToTransaction(finding.transactionId)
+                                        viewModel.markAnomalyAsValid(
+                                            transactionId = finding.transactionId,
+                                            silent = true,
+                                            explicitFinding = finding
+                                        )
                                         requestDismiss()
                                     }) {
                                         Text(if (isEn) "Detail" else "Detay")
                                     }
-                                    OutlinedButton(onClick = { viewModel.markAnomalyAsValid(finding.transactionId) }) {
+                                    OutlinedButton(onClick = {
+                                        viewModel.markAnomalyAsValid(
+                                            transactionId = finding.transactionId,
+                                            explicitFinding = finding
+                                        )
+                                    }) {
                                         Text(strings.correctButton)
                                     }
                                 }

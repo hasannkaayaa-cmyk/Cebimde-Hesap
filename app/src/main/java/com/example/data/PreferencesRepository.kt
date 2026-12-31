@@ -11,9 +11,15 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.BugNoteEntry
+import com.example.model.ChatMessage
 import com.example.model.CustomCategory
 import com.example.model.FloatingActionId
+import com.example.model.FxRateAlert
+import com.example.model.FxRateAlertCodec
+import com.example.model.LearnedScanTemplate
 import com.example.model.PowerSavingMode
+import com.example.model.ScanHistoryEntry
+import com.example.model.ScanLearningCodec
 import com.example.model.VirtualCardInfo
 import com.example.ui.theme.AccentColorPreset
 import com.example.ui.theme.ThemeMode
@@ -140,7 +146,11 @@ data class AppPreferencesState(
     val heroBgAnimated: Boolean = true,
     val updateCheckUrl: String = "",
     val lastUpdateCheckEpoch: Long = 0L,
-    val autoCheckUpdates: Boolean = true
+    val autoCheckUpdates: Boolean = true,
+    val learnedScanTemplates: List<LearnedScanTemplate> = emptyList(),
+    val scanHistory: List<ScanHistoryEntry> = emptyList(),
+    val aiChatHistory: List<ChatMessage> = emptyList(),
+    val fxRateAlerts: List<FxRateAlert> = emptyList()
 ) {
     val hasPin: Boolean get() = pinHash.isNotEmpty()
     fun summaryTimeSelectionFor(boxKey: String): SummaryBoxTimeSelection =
@@ -234,6 +244,10 @@ class PreferencesRepository(private val context: Context) {
         val UPDATE_CHECK_URL = stringPreferencesKey("update_check_url")
         val LAST_UPDATE_CHECK_EPOCH = longPreferencesKey("last_update_check_epoch")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        val LEARNED_SCAN_TEMPLATES_JSON = stringPreferencesKey("learned_scan_templates_json")
+        val SCAN_HISTORY_JSON = stringPreferencesKey("scan_history_json")
+        val AI_CHAT_HISTORY_JSON = stringPreferencesKey("ai_chat_history_json")
+        val FX_RATE_ALERTS_JSON = stringPreferencesKey("fx_rate_alerts_json")
         val LAST_SYNCED_CLOUD_UID = stringPreferencesKey("last_synced_cloud_uid")
 
         val SYNCED_STRING_KEYS: List<Preferences.Key<String>> = listOf(
@@ -254,7 +268,9 @@ class PreferencesRepository(private val context: Context) {
             CATEGORY_BUDGET_LIMITS_JSON,
             DISMISSED_ANOMALY_IDS,
             HERO_BG_THEME,
-            UPDATE_CHECK_URL
+            UPDATE_CHECK_URL,
+            LEARNED_SCAN_TEMPLATES_JSON,
+            FX_RATE_ALERTS_JSON
         ).sortedBy { it.name }
 
         val SYNCED_INT_KEYS: List<Preferences.Key<Int>> = listOf(
@@ -376,7 +392,11 @@ class PreferencesRepository(private val context: Context) {
             heroBgAnimated = prefs[Keys.HERO_BG_ANIMATED] ?: true,
             updateCheckUrl = prefs[Keys.UPDATE_CHECK_URL].orEmpty(),
             lastUpdateCheckEpoch = prefs[Keys.LAST_UPDATE_CHECK_EPOCH] ?: 0L,
-            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true
+            autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
+            learnedScanTemplates = ScanLearningCodec.decodeTemplates(prefs[Keys.LEARNED_SCAN_TEMPLATES_JSON]),
+            scanHistory = ScanLearningCodec.decodeHistory(prefs[Keys.SCAN_HISTORY_JSON]),
+            aiChatHistory = ScanLearningCodec.decodeChatMessages(prefs[Keys.AI_CHAT_HISTORY_JSON]),
+            fxRateAlerts = FxRateAlertCodec.decode(prefs[Keys.FX_RATE_ALERTS_JSON])
         )
     }
 
@@ -444,6 +464,36 @@ class PreferencesRepository(private val context: Context) {
     suspend fun setAutoCheckUpdates(enabled: Boolean) {
         context.dataStore.edit {
             it[Keys.AUTO_CHECK_UPDATES] = enabled
+        }
+    }
+
+    suspend fun saveLearnedScanTemplates(templates: List<LearnedScanTemplate>) {
+        context.dataStore.edit {
+            it[Keys.LEARNED_SCAN_TEMPLATES_JSON] = ScanLearningCodec.encodeTemplates(templates)
+        }
+    }
+
+    suspend fun saveFxRateAlerts(alerts: List<FxRateAlert>) {
+        context.dataStore.edit {
+            it[Keys.FX_RATE_ALERTS_JSON] = FxRateAlertCodec.encode(alerts)
+        }
+    }
+
+    suspend fun saveScanHistory(entries: List<ScanHistoryEntry>) {
+        context.dataStore.edit {
+            it[Keys.SCAN_HISTORY_JSON] = ScanLearningCodec.encodeHistory(entries)
+        }
+    }
+
+    suspend fun saveAiChatHistory(messages: List<ChatMessage>) {
+        context.dataStore.edit {
+            it[Keys.AI_CHAT_HISTORY_JSON] = ScanLearningCodec.encodeChatMessages(messages)
+        }
+    }
+
+    suspend fun clearAiChatHistory() {
+        context.dataStore.edit {
+            it.remove(Keys.AI_CHAT_HISTORY_JSON)
         }
     }
 
@@ -1157,12 +1207,18 @@ class PreferencesRepository(private val context: Context) {
     }
 
     suspend fun addDismissedAnomalyId(targetId: String) {
-        val clean = targetId.trim().replace(",", "")
-        if (clean.isBlank()) return
+        addDismissedAnomalyIds(listOf(targetId))
+    }
+
+    suspend fun addDismissedAnomalyIds(targetIds: Collection<String>) {
+        val cleaned = targetIds.map { it.trim().replace(",", "") }.filter { it.isNotBlank() }.distinct()
+        if (cleaned.isEmpty()) return
         context.dataStore.edit { prefs ->
             val current = parseCsvSet(prefs[Keys.DISMISSED_ANOMALY_IDS]).toMutableList()
-            current.remove(clean)
-            current.add(clean)
+            cleaned.forEach { id ->
+                current.remove(id)
+                current.add(id)
+            }
             prefs[Keys.DISMISSED_ANOMALY_IDS] = current.takeLast(1000).joinToString(",")
         }
     }
@@ -1211,7 +1267,16 @@ class PreferencesRepository(private val context: Context) {
 
         context.dataStore.edit { prefs ->
             Keys.SYNCED_STRING_KEYS.forEach { key ->
-                if (sObj != null && sObj.has(key.name) && !sObj.isNull(key.name)) {
+                if (key == Keys.DISMISSED_ANOMALY_IDS) {
+                    val localCsv = prefs[key]
+                    val remoteCsv = if (sObj != null && sObj.has(key.name) && !sObj.isNull(key.name)) {
+                        sObj.optString(key.name, "")
+                    } else {
+                        ""
+                    }
+                    val merged = mergeCsvSets(localCsv, remoteCsv, maxItems = 1000)
+                    if (merged.isNotBlank()) prefs[key] = merged else prefs.remove(key)
+                } else if (sObj != null && sObj.has(key.name) && !sObj.isNull(key.name)) {
                     prefs[key] = sObj.optString(key.name, "")
                 } else {
                     prefs.remove(key)
@@ -1315,6 +1380,13 @@ class PreferencesRepository(private val context: Context) {
 
     private fun parseCsvSet(raw: String?): Set<String> =
         raw?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.toCollection(LinkedHashSet()) ?: linkedSetOf()
+
+    private fun mergeCsvSets(localRaw: String?, remoteRaw: String?, maxItems: Int): String {
+        val merged = LinkedHashSet<String>()
+        merged.addAll(parseCsvSet(remoteRaw))
+        merged.addAll(parseCsvSet(localRaw))
+        return merged.toList().takeLast(maxItems).joinToString(",")
+    }
 
     private fun parseCsvList(raw: String?): List<String> =
         raw?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }?.distinct() ?: emptyList()

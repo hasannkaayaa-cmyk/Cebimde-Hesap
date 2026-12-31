@@ -113,6 +113,7 @@ fun FloatingNotificationBanner(
     onEditReminder: ((ReminderItem) -> Unit)? = null,
     onResolveReminder: (ReminderItem) -> Unit = {},
     onOpenBudgetLimits: () -> Unit = {},
+    onOpenRateAlerts: (String?) -> Unit = {},
     onOpenBugNotes: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
     onOpenDetail: ((ReminderItem) -> Unit)? = null,
@@ -163,6 +164,7 @@ fun FloatingNotificationBanner(
                 NotificationActionKind.AI_IDEA_NOTE,
                 NotificationActionKind.AI_SECURITY -> InfoBlue
                 NotificationActionKind.RATE_UPDATE,
+                NotificationActionKind.RATE_ALERT,
                 NotificationActionKind.AI_BUDGET_LIMIT -> WarningAmber
                 NotificationActionKind.AI_CARD_LIMIT -> ExpenseRed
                 NotificationActionKind.AI_BUG_NOTE -> Color(0xFFEA580C)
@@ -170,6 +172,7 @@ fun FloatingNotificationBanner(
             }
             val headerIcon = when (actionKind) {
                 NotificationActionKind.RATE_UPDATE -> Icons.Rounded.Refresh
+                NotificationActionKind.RATE_ALERT -> Icons.Rounded.NotificationsActive
                 NotificationActionKind.SALARY_CHECK,
                 NotificationActionKind.RAISE_CHECK -> Icons.AutoMirrored.Rounded.TrendingUp
                 NotificationActionKind.AUTO_TRANSFER -> Icons.Rounded.SwapHoriz
@@ -335,6 +338,21 @@ fun FloatingNotificationBanner(
                                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(if (isEn) "Update Now" else "Şimdi Güncelle")
+                                }
+                            }
+                            NotificationActionKind.RATE_ALERT -> {
+                                Button(
+                                    onClick = {
+                                        onOpenRateAlerts(banner.relatedId)
+                                        onResolveReminder(banner)
+                                        onDismiss()
+                                    },
+                                    colors = ButtonDefaults.buttonColors(containerColor = accentColor),
+                                    modifier = Modifier.testTag("banner_open_rate_alerts_button")
+                                ) {
+                                    Icon(Icons.Rounded.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isEn) "View Alerts" else "Alarmları Gör")
                                 }
                             }
                             NotificationActionKind.SALARY_CHECK -> {

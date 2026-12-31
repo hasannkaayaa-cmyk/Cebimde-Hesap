@@ -15,6 +15,7 @@ enum class NotificationActionKind {
     AUTO_TRANSFER,
     MATURITY,
     RAISE_CHECK,
+    RATE_ALERT,
     CARD_DUE,
     INSTALLMENT_PAYMENT,
     VARIABLE_BILL,
@@ -34,6 +35,7 @@ fun resolveNotificationActionKind(
 ): NotificationActionKind {
     return when (item.reminderType) {
         ReminderType.RATE_STALE.name -> NotificationActionKind.RATE_UPDATE
+        ReminderType.RATE_ALERT.name -> NotificationActionKind.RATE_ALERT
         ReminderType.SALARY_CHECK.name -> NotificationActionKind.SALARY_CHECK
         ReminderType.AUTO_TRANSFER.name -> NotificationActionKind.AUTO_TRANSFER
         ReminderType.MATURITY.name -> NotificationActionKind.MATURITY

@@ -189,13 +189,18 @@ fun TransactionEditorDialog(
     var invoiceMinute by remember(tx.id) { mutableIntStateOf(defaultTimeParts.second) }
 
     var enableReminder by remember(tx.id) { mutableStateOf(tx.reminderEpoch != null) }
-    var enableReminderTime by remember(tx.id) { mutableStateOf(tx.reminderEpoch != null) }
-    var reminderDateEpoch by remember(tx.id) { mutableLongStateOf(tx.reminderEpoch ?: (System.currentTimeMillis() + 86_400_000L)) }
     val remCal = remember(tx.id) {
         Calendar.getInstance().apply { timeInMillis = tx.reminderEpoch ?: (System.currentTimeMillis() + 86_400_000L) }
     }
     var reminderHour by remember(tx.id) { mutableIntStateOf(if (tx.reminderEpoch != null) remCal.get(Calendar.HOUR_OF_DAY) else 9) }
     var reminderMinute by remember(tx.id) { mutableIntStateOf(if (tx.reminderEpoch != null) remCal.get(Calendar.MINUTE) else 0) }
+    var enableReminderTime by remember(tx.id) {
+        mutableStateOf(
+            tx.reminderEpoch != null &&
+                (remCal.get(Calendar.HOUR_OF_DAY) != 9 || remCal.get(Calendar.MINUTE) != 0)
+        )
+    }
+    var reminderDateEpoch by remember(tx.id) { mutableLongStateOf(tx.reminderEpoch ?: (System.currentTimeMillis() + 86_400_000L)) }
     var activeLifecycleAction by remember { mutableStateOf<RentLifecycleAction?>(null) }
 
     var activeDatePickerTarget by remember { mutableStateOf<String?>(null) }
@@ -249,8 +254,8 @@ fun TransactionEditorDialog(
         val effectiveRemHour = if (enableReminderTime) reminderHour else 9
         val effectiveRemMinute = if (enableReminderTime) reminderMinute else 0
         val effectiveRemEpoch = when {
-            tx.contractEnded -> null
-            isRegular && parsedDueDay != null && (enableReminder || (isBillInstruction && variableBill)) -> {
+            tx.contractEnded || !enableReminder -> null
+            isRegular && parsedDueDay != null -> {
                 val now = System.currentTimeMillis()
                 Calendar.getInstance().apply {
                     timeInMillis = now
@@ -266,7 +271,7 @@ fun TransactionEditorDialog(
                     }
                 }.timeInMillis
             }
-            isBillInstruction && (enableReminder || variableBill) -> Calendar.getInstance().apply {
+            isBillInstruction -> Calendar.getInstance().apply {
                 timeInMillis = syncedPaymentEpoch
                 set(Calendar.HOUR_OF_DAY, effectiveRemHour)
                 set(Calendar.MINUTE, effectiveRemMinute)
@@ -297,12 +302,12 @@ fun TransactionEditorDialog(
                 recipient = recipient.trim().takeIf { it.isNotBlank() },
                 invoiceNo = invoiceNo.trim().takeIf { it.isNotBlank() },
                 invoiceTime = "%02d:%02d".format(invoiceHour, invoiceMinute),
-                contractNo = if (isExpense && isRegular && (isEnergyUtility || isRentExpense || autoPay || variableBill)) contractNo.trim().takeIf { it.isNotBlank() } else null,
+                contractNo = if (isExpense && isRegular && (isEnergyUtility || isSubscriptionExpense || isRentExpense || autoPay || variableBill)) contractNo.trim().takeIf { it.isNotBlank() } else null,
                 installationNo = if (isExpense && isRegular && (isEnergyUtility || isSubscriptionExpense)) installationNo.trim().takeIf { it.isNotBlank() } else null,
                 utilityProvider = if (isUtility || isSubscriptionExpense) utilityProvider.trim().takeIf { it.isNotBlank() } else null,
-                consumptionAmount = if (isEnergyUtility) parseLocalizedDouble(consumptionAmountStr) else null,
-                consumptionUnit = if (isEnergyUtility) consumptionUnit.trim().takeIf { it.isNotBlank() } else null,
-                readingDays = if (isEnergyUtility) readingDaysStr.toIntOrNull()?.coerceIn(1, 366) else null,
+                consumptionAmount = if (isUtility) parseLocalizedDouble(consumptionAmountStr) else null,
+                consumptionUnit = if (isUtility) consumptionUnit.trim().takeIf { it.isNotBlank() } else null,
+                readingDays = if (isUtility) readingDaysStr.toIntOrNull()?.coerceIn(1, 366) else null,
                 tenantName = if (isRentIncome) tenantName.trim().takeIf { it.isNotBlank() } else null,
                 rentRaiseMonth = if (isRentIncome || isRentExpense) rentRaiseMonthStr.toIntOrNull()?.coerceIn(1, 12) else null,
                 rentRaiseDay = if (isRentIncome || isRentExpense) rentRaiseDayStr.toIntOrNull()?.coerceIn(1, 31) else null,

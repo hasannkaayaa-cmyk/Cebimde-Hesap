@@ -1,8 +1,10 @@
 package com.example.ui.sheets
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,18 +15,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -66,6 +75,7 @@ fun UtilityConsumptionDialog(
     var rangeFilter by remember { mutableIntStateOf(0) } // 0: Son 6 Ay, 1: Bu Yıl, 2: Tümü
     var granularity by remember { mutableIntStateOf(0) } // 0: Aylık, 1: Günlük Ort., 2: Yıllık
     var chartMode by remember { mutableIntStateOf(0) } // 0: Çizgi, 1: Sütun
+    var metricMenuOpen by remember { mutableStateOf(false) }
 
     val brand = remember(category, providerFilter) {
         UtilityBrandCatalog.resolve(provider = providerFilter, category = category)
@@ -320,18 +330,6 @@ fun UtilityConsumptionDialog(
                         onClick = { granularity = 2 },
                         label = { Text(if (isEn) "Yearly" else "Yıllık") }
                     )
-                    Spacer(Modifier.size(4.dp))
-                    FilterChip(
-                        selected = showConsumptionMetric,
-                        enabled = hasConsumption,
-                        onClick = { metricMode = 0 },
-                        label = { Text("${if (isEn) "Usage" else "Tüketim"} ($primaryUnit)") }
-                    )
-                    FilterChip(
-                        selected = !showConsumptionMetric,
-                        onClick = { metricMode = 1 },
-                        label = { Text(if (isEn) "Amount (TL)" else "Tutar (TL)") }
-                    )
                 }
 
                 // 2x2 KPI Summary (Monthly, Daily, Yearly, Bill Avg)
@@ -393,12 +391,67 @@ fun UtilityConsumptionDialog(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = chartTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = brand.primaryColor.copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, brand.primaryColor.copy(alpha = 0.35f)),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .clickable { metricMenuOpen = true }
+                                        .testTag("utility_chart_metric_dropdown")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = if (showConsumptionMetric) primaryUnit else "TL",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = brand.primaryColor,
+                                            maxLines = 1
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = if (isEn) "Select chart metric" else "Grafik metriğini seç",
+                                            tint = brand.primaryColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = metricMenuOpen,
+                                    onDismissRequest = { metricMenuOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (isEn) "TL • Bill Amount" else "TL • Fatura Tutarı",
+                                                fontWeight = if (!showConsumptionMetric) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            metricMode = 1
+                                            metricMenuOpen = false
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        enabled = hasConsumption,
+                                        text = {
+                                            Text(
+                                                text = "$primaryUnit • ${if (isEn) "Usage" else "Tüketim"}",
+                                                fontWeight = if (showConsumptionMetric) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        },
+                                        onClick = {
+                                            metricMode = 0
+                                            metricMenuOpen = false
+                                        }
+                                    )
+                                }
+                            }
                             Text(
                                 text = "${if (isEn) "Avg" else "Ort"}: " + if (showConsumptionMetric) {
                                     "${"%.1f".format(chartAvgValue)} $primaryUnit"

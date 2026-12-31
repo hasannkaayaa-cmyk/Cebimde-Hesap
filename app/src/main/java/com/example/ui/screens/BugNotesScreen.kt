@@ -4,7 +4,16 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -60,6 +69,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.NoteAlt
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Search
@@ -70,6 +80,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
@@ -307,6 +318,227 @@ private fun shareAllBugEntries(context: Context, entries: List<BugNoteEntry>, is
     }
 }
 
+private suspend fun exportPendingBugNotesToPdf(
+    context: Context,
+    entries: List<BugNoteEntry>,
+    isEn: Boolean
+): Result<File> = withContext(Dispatchers.IO) {
+    runCatching {
+        val pageWidth = 595 // A4 width in pt
+        val pageHeight = 842 // A4 height in pt
+        val margin = 36f
+        val contentWidth = (pageWidth - margin * 2).toInt()
+        val maxY = pageHeight - margin
+
+        val pdf = PdfDocument()
+        var pageNumber = 1
+        var page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+        var canvas: Canvas = page.canvas
+        var y = margin
+
+        fun newPage() {
+            pdf.finishPage(page)
+            pageNumber++
+            page = pdf.startPage(PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNumber).create())
+            canvas = page.canvas
+            y = margin
+        }
+
+        fun drawWrappedText(text: String, paint: TextPaint, width: Int, x: Float, lineSpacing: Float = 1.2f): Float {
+            val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, width)
+                .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(0f, lineSpacing)
+                .build()
+            if (y + layout.height > maxY && y > margin + 20f) {
+                newPage()
+            }
+            canvas.save()
+            canvas.translate(x, y)
+            layout.draw(canvas)
+            canvas.restore()
+            return layout.height.toFloat()
+        }
+
+        val headerBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.rgb(22, 58, 138)
+        }
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            textSize = 18f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        val subtitlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.rgb(219, 234, 254)
+            textSize = 10.5f
+        }
+        val cardBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 1f
+            color = AndroidColor.rgb(203, 213, 225)
+        }
+        val badgeTextPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 10.5f
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            color = AndroidColor.rgb(15, 23, 42)
+        }
+        val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 11f
+            color = AndroidColor.rgb(30, 41, 59)
+        }
+        val errorPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 9.5f
+            color = AndroidColor.rgb(185, 28, 28)
+            typeface = Typeface.MONOSPACE
+        }
+        val metaPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 9f
+            color = AndroidColor.rgb(100, 116, 139)
+        }
+
+        // Cover header bar
+        val headerRect = RectF(margin, y, pageWidth - margin, y + 66f)
+        canvas.drawRoundRect(headerRect, 10f, 10f, headerBgPaint)
+        canvas.drawText(
+            if (isEn) "Cebimde Hesap — Open Bugs & Notes" else "Cebimde Hesap — Açık Hata & Öneriler",
+            margin + 16f,
+            y + 28f,
+            titlePaint
+        )
+        val imageTotal = entries.count { !it.screenshotPath.isNullOrBlank() }
+        val dateStr = FinanceFormatters.formatDate(System.currentTimeMillis())
+        canvas.drawText(
+            if (isEn) {
+                "$dateStr • ${entries.size} pending item(s) • $imageTotal screenshot(s)"
+            } else {
+                "$dateStr • ${entries.size} bekleyen kayıt • $imageTotal ekran görüntüsü"
+            },
+            margin + 16f,
+            y + 49f,
+            subtitlePaint
+        )
+        y += 82f
+
+        entries.forEachIndexed { idx, entry ->
+            val headerLine = buildString {
+                append("${idx + 1}. [${categoryLabel(entry.category, isEn)}]")
+                if (entry.screenName.isNotBlank()) append(" • ${entry.screenName}")
+                append(" • ${FinanceFormatters.formatDate(entry.createdAtEpoch)}")
+            }
+            val bitmap = entry.screenshotPath?.let { path ->
+                decodeScaledBitmap(path, maxDim = 1100)
+            }
+
+            // Start a fresh page if remaining space is too small for the item header + first lines
+            if (y > maxY - 120f) {
+                newPage()
+            }
+
+            val topCardY = y
+            val innerPad = 12f
+            val innerW = contentWidth - (innerPad * 2).toInt()
+            y += innerPad
+
+            // Accent left stripe color
+            val stripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = when (entry.category.uppercase()) {
+                    "ONERI" -> AndroidColor.rgb(37, 99, 235)
+                    "NOT" -> AndroidColor.rgb(22, 163, 74)
+                    else -> AndroidColor.rgb(234, 88, 12)
+                }
+            }
+
+            val headerH = drawWrappedText(headerLine, badgeTextPaint, innerW, margin + innerPad, 1.15f)
+            y += headerH + 6f
+
+            if (entry.text.isNotBlank()) {
+                val bodyH = drawWrappedText(entry.text, bodyPaint, innerW, margin + innerPad, 1.25f)
+                y += bodyH + 6f
+            }
+
+            if (entry.errorMessage.isNotBlank()) {
+                val errPrefix = if (isEn) "Error: " else "Hata: "
+                val errH = drawWrappedText(errPrefix + entry.errorMessage, errorPaint, innerW, margin + innerPad, 1.2f)
+                y += errH + 6f
+            }
+
+            if (bitmap != null) {
+                val maxImgW = innerW.toFloat()
+                val maxImgH = 380f
+                val ratio = minOf(maxImgW / bitmap.width.toFloat(), maxImgH / bitmap.height.toFloat(), 1f)
+                val drawW = bitmap.width * ratio
+                val drawH = bitmap.height * ratio
+
+                if (y + drawH + 22f > maxY) {
+                    // Close current card frame cleanly before moving image to next page
+                    canvas.drawRoundRect(RectF(margin, topCardY, pageWidth - margin, y + 6f), 8f, 8f, cardBorderPaint)
+                    canvas.drawRect(margin, topCardY + 4f, margin + 4f, y + 2f, stripePaint)
+                    newPage()
+                    val contLabel = if (isEn) {
+                        "${idx + 1}. Screenshot (${categoryLabel(entry.category, isEn)})"
+                    } else {
+                        "${idx + 1}. Ekran Görüntüsü (${categoryLabel(entry.category, isEn)})"
+                    }
+                    val contH = drawWrappedText(contLabel, metaPaint, innerW, margin + innerPad, 1.15f)
+                    y += contH + 6f
+                }
+
+                val imgLeft = margin + innerPad + (innerW - drawW) / 2f
+                val destRect = RectF(imgLeft, y, imgLeft + drawW, y + drawH)
+                canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
+                canvas.drawRect(destRect, cardBorderPaint)
+                y += drawH + 10f
+                bitmap.recycle()
+            } else if (!entry.screenshotPath.isNullOrBlank()) {
+                val missingH = drawWrappedText(
+                    if (isEn) "(Screenshot file missing)" else "(Ekran görüntüsü dosyası bulunamadı)",
+                    metaPaint,
+                    innerW,
+                    margin + innerPad,
+                    1.15f
+                )
+                y += missingH + 6f
+            }
+
+            y += 6f
+            if (y > topCardY + innerPad + 8f) {
+                canvas.drawRoundRect(RectF(margin, topCardY, pageWidth - margin, y), 8f, 8f, cardBorderPaint)
+                canvas.drawRect(margin, topCardY + 4f, margin + 4f, y - 4f, stripePaint)
+            }
+            y += 14f
+        }
+
+        pdf.finishPage(page)
+
+        val exportsDir = File(context.cacheDir, "exports").apply { if (!exists()) mkdirs() }
+        val fileName = "cebimde_hesap_acik_bildirimler_${System.currentTimeMillis()}.pdf"
+        val outFile = File(exportsDir, fileName)
+        FileOutputStream(outFile).use { fos ->
+            pdf.writeTo(fos)
+        }
+        pdf.close()
+        outFile
+    }
+}
+
+private fun sharePdfFile(context: Context, file: File, count: Int, isEn: Boolean) {
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = "application/pdf"
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(
+            Intent.EXTRA_SUBJECT,
+            if (isEn) "Cebimde Hesap - Open Bugs & Notes ($count)"
+            else "Cebimde Hesap - Açık Hata & Notlar ($count)"
+        )
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    runCatching {
+        context.startActivity(
+            Intent.createChooser(intent, if (isEn) "Share PDF" else "PDF'i paylaş")
+        )
+    }
+}
+
 @Composable
 fun BugNotesStandalonePage(
     bugNotes: List<BugNoteEntry>,
@@ -339,6 +571,7 @@ fun BugNotesStandalonePage(
     var errorField by remember(initialErrorMessage) { mutableStateOf(initialErrorMessage) }
     var pendingScreenshotPath by remember { mutableStateOf<String?>(null) }
     var isSavingImage by remember { mutableStateOf(false) }
+    var isExportingPdf by remember { mutableStateOf(false) }
 
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(BugFilterTab.ALL) }
@@ -519,6 +752,45 @@ fun BugNotesStandalonePage(
                         )
                     }
                     if (bugNotes.isNotEmpty()) {
+                        val openEntries = activeNotes.filter { !it.resolved }.sortedWith(
+                            compareBy<BugNoteEntry> {
+                                val pos = pinnedIds.indexOf(it.id)
+                                if (pos >= 0) pos else Int.MAX_VALUE
+                            }
+                        )
+                        if (openEntries.isNotEmpty()) {
+                            IconButton(
+                                enabled = !isExportingPdf,
+                                onClick = {
+                                    isExportingPdf = true
+                                    scope.launch {
+                                        val res = exportPendingBugNotesToPdf(context, openEntries, isEn)
+                                        isExportingPdf = false
+                                        res.onSuccess { pdfFile ->
+                                            sharePdfFile(context, pdfFile, openEntries.size, isEn)
+                                        }.onFailure { err ->
+                                            onShowMessage(
+                                                if (isEn) "PDF export failed: ${err.localizedMessage ?: "Error"}"
+                                                else "PDF oluşturulamadı: ${err.localizedMessage ?: "Hata"}"
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.testTag("bug_screen_export_pdf_button")
+                            ) {
+                                if (isExportingPdf) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Rounded.PictureAsPdf,
+                                        contentDescription = if (isEn) "Export open items as PDF" else "Bekleyenleri PDF olarak aktar"
+                                    )
+                                }
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 copyPlainTextToClipboard(

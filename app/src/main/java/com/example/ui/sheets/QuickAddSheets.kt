@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -30,14 +31,20 @@ import androidx.compose.material.icons.rounded.AttachMoney
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.CompareArrows
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Handshake
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoneyOff
+import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -54,6 +61,7 @@ import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -2477,6 +2485,8 @@ private fun ReceiptScannerContent(
     val prefs by viewModel.prefsState.collectAsStateWithLifecycle()
     val preferOfflineScan by viewModel.preferOfflineScan.collectAsStateWithLifecycle()
     val lastReceiptScanEngine by viewModel.lastReceiptScanEngine.collectAsStateWithLifecycle()
+    val lastStandingOrderMatch by viewModel.lastStandingOrderMatch.collectAsStateWithLifecycle()
+    var scanHistoryExpanded by remember { mutableStateOf(false) }
     val view = LocalView.current
     var pendingCameraUriStr by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -2620,6 +2630,219 @@ private fun ReceiptScannerContent(
                     style = MaterialTheme.typography.labelSmall,
                     color = badgeColor
                 )
+            }
+        }
+    }
+
+    lastStandingOrderMatch?.let { orderMatch ->
+        Surface(
+            shape = RoundedCornerShape(8.dp),
+            color = IncomeGreen.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, IncomeGreen.copy(alpha = 0.45f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("receipt_standing_order_match_badge")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    Icons.Rounded.CreditCard,
+                    contentDescription = null,
+                    tint = IncomeGreen,
+                    modifier = Modifier.size(16.dp)
+                )
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = if (isEn) "Standing order matched: ${orderMatch.accountLabel}" else "Talimat kartı eşleşti: ${orderMatch.accountLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = IncomeGreen
+                    )
+                    Text(
+                        text = if (isEn) orderMatch.matchReasonEn else orderMatch.matchReasonTr,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    if (prefs.scanHistory.isNotEmpty() || prefs.learnedScanTemplates.isNotEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable { scanHistoryExpanded = !scanHistoryExpanded }
+                        .testTag("receipt_scan_history_header"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = if (isEn) {
+                                "Scan History (${prefs.scanHistory.size})"
+                            } else {
+                                "Tarama Geçmişi (${prefs.scanHistory.size})"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = if (isEn) {
+                                "${prefs.learnedScanTemplates.size} offline rule(s) learned from online scans"
+                            } else {
+                                "Çevrimiçi taramadan öğrenilen ${prefs.learnedScanTemplates.size} kural"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = if (scanHistoryExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (scanHistoryExpanded) (if (isEn) "Collapse" else "Daralt") else (if (isEn) "Expand" else "Genişlet"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (scanHistoryExpanded) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    if (prefs.learnedScanTemplates.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Psychology,
+                                contentDescription = null,
+                                tint = InfoBlue,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = prefs.learnedScanTemplates.take(5).joinToString(", ") {
+                                    it.provider.ifBlank { it.displayMerchant.ifBlank { it.merchantPattern } }
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = InfoBlue,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { viewModel.clearLearnedScanTemplates() },
+                                modifier = Modifier.testTag("receipt_clear_learned_rules_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = if (isEn) "Reset learned rules" else "Öğrenilen kuralları sıfırla",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                    prefs.scanHistory.take(8).forEach { entry ->
+                        val statusColor = when (entry.status) {
+                            "DUPLICATE" -> WarningAmber
+                            "MATCHED_ORDER" -> IncomeGreen
+                            "LEARNED_RULE" -> InfoBlue
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                        val statusLabel = when (entry.status) {
+                            "DUPLICATE" -> if (isEn) "Duplicate" else "Tekrar"
+                            "MATCHED_ORDER" -> if (isEn) "Card Matched" else "Talimat Eşleşti"
+                            "LEARNED_RULE" -> if (isEn) "Rule Learned" else "Kural Öğrenildi"
+                            else -> if (isEn) "Verified" else "Doğrulandı"
+                        }
+                        val engineLabel = when (entry.engine) {
+                            "ONLINE" -> if (isEn) "Online" else "Çevrimiçi"
+                            "FALLBACK" -> if (isEn) "Fallback" else "Yedek OCR"
+                            else -> if (isEn) "Offline" else "Yerel OCR"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = "${entry.merchant} • ${FinanceFormatters.formatMoney(entry.amount, entry.currency)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = buildString {
+                                        append(engineLabel)
+                                        append(" • ")
+                                        append(FinanceFormatters.formatDate(entry.timestampEpoch))
+                                        if (entry.matchedAccountLabel.isNotBlank()) append(" • ${entry.matchedAccountLabel}")
+                                        if (entry.invoiceNo.isNotBlank()) append(" • #${entry.invoiceNo}")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = statusColor.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    if (prefs.scanHistory.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { viewModel.clearScanHistory() },
+                                modifier = Modifier.testTag("receipt_clear_scan_history_button")
+                            ) {
+                                Text(
+                                    text = if (isEn) "Clear History" else "Geçmişi Temizle",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -2937,17 +3160,22 @@ private fun ReceiptScannerContent(
                     val rowFamilyLabel = familyOptions.firstOrNull { it.first == resolvedRowFamilyKey }?.second
                         ?: resolvedRowFamilyKey.ifBlank { if (isEn) "Personal" else "Kişisel" }
 
+                    var showBatchCompareDialog by remember(item.id) { mutableStateOf(false) }
+                    val batchDupMatch = remember(item.id, parsed) {
+                        if (parsed.isDuplicate) viewModel.findDuplicateForParsed(parsed) else null
+                    }
+
                     Card(
                         colors = CardDefaults.cardColors(
-                            containerColor = if (item.selected) {
-                                MaterialTheme.colorScheme.surface
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                            containerColor = when {
+                                parsed.isDuplicate -> ExpenseRed.copy(alpha = 0.10f)
+                                item.selected -> MaterialTheme.colorScheme.surface
+                                else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
                             }
                         ),
                         border = BorderStroke(
-                            1.dp,
-                            if (parsed.isDuplicate) WarningAmber.copy(alpha = 0.55f)
+                            width = if (parsed.isDuplicate) 1.5.dp else 1.dp,
+                            color = if (parsed.isDuplicate) ExpenseRed.copy(alpha = 0.85f)
                             else if (item.selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                             else MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)
                         ),
@@ -3049,13 +3277,13 @@ private fun ReceiptScannerContent(
                                         if (parsed.isDuplicate) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
-                                                color = WarningAmber.copy(alpha = 0.18f)
+                                                color = ExpenseRed
                                             ) {
                                                 Text(
-                                                    text = if (isEn) "Duplicate" else "Tekrar",
+                                                    text = if (isEn) "DUPLICATE" else "MÜKERRER",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = WarningAmber,
-                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.ExtraBold,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                                 )
                                             }
@@ -3091,15 +3319,70 @@ private fun ReceiptScannerContent(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
-                                    if (parsed.isDuplicate && parsed.duplicateReason.isNotBlank()) {
-                                        Text(
-                                            text = if (isEn) parsed.duplicateReasonEn.ifBlank { parsed.duplicateReason } else parsed.duplicateReason,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = WarningAmber,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    if (parsed.isDuplicate) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = ExpenseRed.copy(alpha = 0.14f),
+                                            border = BorderStroke(1.dp, ExpenseRed.copy(alpha = 0.65f)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isEn) {
+                                                        parsed.duplicateReasonEn.ifBlank { parsed.duplicateReason.ifBlank { "Matching record already exists." } }
+                                                    } else {
+                                                        parsed.duplicateReason.ifBlank { "Bu fatura zaten işlendi!" }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ExpenseRed,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 2,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (batchDupMatch != null) {
+                                                    OutlinedButton(
+                                                        onClick = { showBatchCompareDialog = true },
+                                                        border = BorderStroke(1.dp, ExpenseRed.copy(alpha = 0.8f)),
+                                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = ExpenseRed),
+                                                        modifier = Modifier
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("batch_dup_compare_${item.id}")
+                                                    ) {
+                                                        Icon(Icons.Rounded.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(if (isEn) "Compare" else "Karşılaştır", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if (showBatchCompareDialog && batchDupMatch != null) {
+                                            val matchedExisting = remember(batchDupMatch.matchedId) {
+                                                viewModel.findTransactionById(batchDupMatch.matchedId)
+                                            }
+                                            DuplicateReceiptCompareDialog(
+                                                scanned = ScannedCompareSnapshot(
+                                                    merchant = parsed.merchant,
+                                                    amount = parsed.totalAmount,
+                                                    currency = parsed.currency,
+                                                    vatRate = parsed.vatRate,
+                                                    vatAmount = parsed.vatAmount,
+                                                    invoiceNo = parsed.invoiceNo,
+                                                    contractNo = parsed.contractNo,
+                                                    dateEpoch = viewModel.parseInvoiceDateEpoch(parsed.dateText, parsed.timeText, System.currentTimeMillis()),
+                                                    dateText = parsed.dateText,
+                                                    accountLabel = rowAccLabel,
+                                                    lineItems = parsed.lineItems
+                                                ),
+                                                existingTx = matchedExisting,
+                                                match = batchDupMatch,
+                                                accounts = accounts,
+                                                timeZoneId = prefs.timeZoneId,
+                                                onDismiss = { showBatchCompareDialog = false }
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = buildString {
@@ -3537,12 +3820,15 @@ private fun ReceiptScannerContent(
                 }
             }
 
+            var showSingleDupCompare by remember(parsed) { mutableStateOf(false) }
             val liveDupMatch = remember(
                 parsed,
                 editMerchant,
                 editAmountStr,
                 editCurrency,
                 editInvoiceNo,
+                editContractNo,
+                editRegular,
                 editIssueDateEpoch,
                 editTimeText,
                 editLineItems
@@ -3554,6 +3840,8 @@ private fun ReceiptScannerContent(
                         totalAmount = liveAmt,
                         currency = editCurrency,
                         invoiceNo = editInvoiceNo.trim(),
+                        contractNo = editContractNo.trim(),
+                        isRegular = editRegular,
                         timeText = editTimeText.trim(),
                         lineItems = editLineItems
                     ),
@@ -3565,37 +3853,105 @@ private fun ReceiptScannerContent(
                 if (isEn) liveDupMatch.reasonEn else liveDupMatch.reasonTr
             } else ""
 
-            if (effectiveIsDuplicate) {
+            if (effectiveIsDuplicate && liveDupMatch != null) {
                 Card(
-                    colors = CardDefaults.cardColors(containerColor = WarningAmber.copy(alpha = 0.16f)),
-                    modifier = Modifier.fillMaxWidth()
+                    colors = CardDefaults.cardColors(containerColor = ExpenseRed.copy(alpha = 0.16f)),
+                    border = BorderStroke(1.5.dp, ExpenseRed.copy(alpha = 0.88f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("single_dup_warning_card")
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Rounded.Warning, contentDescription = if (isEn) "Warning" else "Uyarı", tint = WarningAmber)
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = if (isEn) {
-                                    "Warning: This receipt (${editMerchant.ifBlank { parsed.merchant }} - ${FinanceFormatters.formatMoney(parseLocalizedDouble(editAmountStr) ?: parsed.totalAmount, editCurrency)}) appears to be already added!"
-                                } else {
-                                    "Uyarı: Bu fiş veya fatura (${editMerchant.ifBlank { parsed.merchant }} - ${FinanceFormatters.formatMoney(parseLocalizedDouble(editAmountStr) ?: parsed.totalAmount, editCurrency)}) daha önce eklenmiş görünüyor!"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = if (isEn) "Duplicate Warning" else "Mükerrer Uyarısı",
+                                tint = ExpenseRed,
+                                modifier = Modifier.size(24.dp)
                             )
-                            if (effectiveDupReason.isNotBlank()) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ExpenseRed
+                                ) {
+                                    Text(
+                                        text = if (isEn) "DUPLICATE MATCH DETECTED" else "MÜKERRER EŞLEŞME BULUNDU",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
                                 Text(
-                                    text = effectiveDupReason,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = WarningAmber,
-                                    fontWeight = FontWeight.Medium
+                                    text = if (isEn) {
+                                        "This bill is already recorded! (${editMerchant.ifBlank { parsed.merchant }} - ${FinanceFormatters.formatMoney(parseLocalizedDouble(editAmountStr) ?: parsed.totalAmount, editCurrency)})"
+                                    } else {
+                                        "Bu fatura zaten işlendi! (${editMerchant.ifBlank { parsed.merchant }} - ${FinanceFormatters.formatMoney(parseLocalizedDouble(editAmountStr) ?: parsed.totalAmount, editCurrency)})"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ExpenseRed,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                if (effectiveDupReason.isNotBlank()) {
+                                    Text(
+                                        text = effectiveDupReason,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
+                        Button(
+                            onClick = { showSingleDupCompare = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = ExpenseRed, contentColor = Color.White),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("single_dup_compare_button")
+                        ) {
+                            Icon(Icons.Rounded.CompareArrows, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = if (isEn) "Compare With Existing Record" else "Bulunan Fiş / Fatura ile Karşılaştır",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
+                }
+                if (showSingleDupCompare) {
+                    val matchedExisting = remember(liveDupMatch.matchedId) {
+                        viewModel.findTransactionById(liveDupMatch.matchedId)
+                    }
+                    val chosenAccLabel = selectedAccountId?.let { id ->
+                        accounts.firstOrNull { it.id == id }?.let { "${it.bankName}${it.last4Digits?.let { d -> " *$d" } ?: ""}" }
+                    } ?: ""
+                    DuplicateReceiptCompareDialog(
+                        scanned = ScannedCompareSnapshot(
+                            merchant = editMerchant.ifBlank { parsed.merchant },
+                            amount = parseLocalizedDouble(editAmountStr) ?: parsed.totalAmount,
+                            currency = editCurrency,
+                            vatRate = parseLocalizedDouble(editVatRateStr) ?: parsed.vatRate,
+                            vatAmount = parseLocalizedDouble(editVatAmountStr)?.takeIf { it >= 0.0 } ?: parsed.vatAmount,
+                            invoiceNo = editInvoiceNo.trim(),
+                            contractNo = editContractNo.trim(),
+                            dateEpoch = editIssueDateEpoch,
+                            dateText = parsed.dateText,
+                            accountLabel = chosenAccLabel,
+                            lineItems = editLineItems
+                        ),
+                        existingTx = matchedExisting,
+                        match = liveDupMatch,
+                        accounts = accounts,
+                        timeZoneId = prefs.timeZoneId,
+                        onDismiss = { showSingleDupCompare = false }
+                    )
                 }
             }
 

@@ -5,6 +5,7 @@ import com.example.model.AccountType
 import com.example.model.BankAccount
 import com.example.model.FinanceCategories
 import com.example.model.FinanceFormatters
+import com.example.model.LearnedScanTemplate
 import com.example.model.ParsedLoanInstallment
 import com.example.model.ParsedLoanPlanResult
 import com.example.model.ParsedReceiptResult
@@ -77,6 +78,10 @@ object LocalDocumentOcrParser {
     )
 
     private val trAmountRegex = Regex("""(?<!\d)(\d{1,3}(?:[.\s]\d{3})+,\d{2}|\d{1,3}(?:,\d{3})+\.\d{2}|\d+[.,]\d{2})(?!\d)""")
+    private val currencyAmountRegex = Regex(
+        """(?<!\d)(\d{1,3}(?:[.\s]\d{3})+|\d+)(?:[.,](\d{1,2}))?\s*(?:TL|TRY|₺)(?![A-Za-zÇĞİÖŞÜçğıöşü])""",
+        RegexOption.IGNORE_CASE
+    )
     private val dateRegex = Regex("""\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b""")
     private val isoDateRegex = Regex("""\b(\d{4})[./-](\d{1,2})[./-](\d{1,2})\b""")
     private val timeRegex = Regex("""\b([01]?\d|2[0-3]):([0-5]\d)\b""")
@@ -102,13 +107,16 @@ object LocalDocumentOcrParser {
         """(?i)(?:sözleşme|sozlesme|hesap)\s*(?:no|numarası|numarasi)\s*[:#.]?\s*([A-Z0-9/-]{4,24})"""
     )
     private val installationNoRegex = Regex(
-        """(?i)(?:tesisat|abone|sayaç|sayac|hizmet)\s*(?:no|numarası|numarasi)\s*[:#.]?\s*([A-Z0-9/-]{4,24})"""
+        """(?i)(?:tesisat|abone|sayaç|sayac|hizmet)\s*(?:seri\s*)?(?:no|numarası|numarasi)\s*[:#.]?\s*([A-Z0-9/-]{4,24})"""
     )
     private val consumptionRegex = Regex(
         """(?i)(\d{1,6}(?:[.,]\d{1,3})?)\s*(kwh|sm3|sm³|m3|m³|gb|dk|dakika)\b"""
     )
+    private val invertedConsumptionRegex = Regex(
+        """(?i)(?:toplam|tüketim|tuketim|fatura)\s+(kwh|sm3|sm³|m3|m³)\s*[:#.]?\s*(\d{1,6}(?:[.,]\d{1,3})?)(?!\d)"""
+    )
     private val readingDaysRegex = Regex(
-        """(?i)(?:okuma\s*gün|dönem\s*gün|gün\s*sayısı|fatura\s*gün)\w*\s*[:#.]?\s*(\d{1,3})"""
+        """(?i)(?:okuma\s*gün|dönem\s*gün|gün\s*sayısı|gun\s*sayisi|fatura\s*gün)\w*\s*[:#.]?\s*(\d{1,3})"""
     )
 
     suspend fun recognizeTextFromBitmaps(bitmaps: List<Bitmap>): String {
@@ -185,7 +193,8 @@ object LocalDocumentOcrParser {
     suspend fun parseReceiptFromBitmaps(
         bitmaps: List<Bitmap>,
         sourceHint: String = "",
-        customCategories: List<String> = emptyList()
+        customCategories: List<String> = emptyList(),
+        learnedTemplates: List<LearnedScanTemplate> = emptyList()
     ): Result<ParsedReceiptResult> {
         if (bitmaps.isEmpty()) return Result.failure(IllegalArgumentException("Görüntü çözümlenemedi."))
         return try {
@@ -193,7 +202,12 @@ object LocalDocumentOcrParser {
             if (ocrText.isBlank()) {
                 Result.failure(IllegalStateException("Görselden çevrimdışı metin okunamadı. Daha net ve aydınlık bir fotoğraf deneyin."))
             } else {
-                parseReceiptFromText(ocrText, sourceHint = sourceHint, customCategories = customCategories)
+                parseReceiptFromText(
+                    rawText = ocrText,
+                    sourceHint = sourceHint,
+                    customCategories = customCategories,
+                    learnedTemplates = learnedTemplates
+                )
             }
         } catch (e: CancellationException) {
             throw e
@@ -202,10 +216,157 @@ object LocalDocumentOcrParser {
         }
     }
 
+    /**
+     * Learns provider, category, billing unit, and label anchors from a successful
+     * online Gemini scan paired with the on-device OCR text, so future offline scans
+     * of the same biller/merchant become accurate without using online quota.
+     */
+    fun learnTemplateFromOnlineScan(
+        rawOcrText: String,
+        parsed: ParsedReceiptResult
+    ): LearnedScanTemplate? {
+        val baseKey = parsed.utilityProvider.trim().ifBlank { parsed.merchant.trim() }
+        val normPattern = normalizeTemplateKey(baseKey)
+        if (normPattern.length < 2) return null
+
+        val lines = rawOcrText.replace("\r", "").lines().map { it.trim() }.filter { it.isNotBlank() }
+        val totalAnchor = if (parsed.totalAmount > 0.0) findAnchorForAmount(lines, parsed.totalAmount) else ""
+        val vatAnchor = if (parsed.vatAmount > 0.0) findAnchorForAmount(lines, parsed.vatAmount) else ""
+        val invoiceAnchor = if (parsed.invoiceNo.length >= 4) findAnchorForToken(lines, parsed.invoiceNo) else ""
+        val contractAnchor = if (parsed.contractNo.length >= 4) findAnchorForToken(lines, parsed.contractNo) else ""
+
+        return LearnedScanTemplate(
+            id = normPattern,
+            merchantPattern = normPattern,
+            displayMerchant = parsed.merchant.trim().take(60),
+            provider = parsed.utilityProvider.trim().take(48),
+            category = parsed.category.trim().take(48),
+            isRegular = parsed.isRegular,
+            consumptionUnit = parsed.consumptionUnit.trim().take(12),
+            totalAnchor = totalAnchor,
+            vatAnchor = vatAnchor,
+            invoiceAnchor = invoiceAnchor,
+            contractAnchor = contractAnchor,
+            defaultCardLast4 = parsed.cardLast4.filter { it.isDigit() }.takeLast(4),
+            hitCount = 1,
+            updatedAtEpoch = System.currentTimeMillis()
+        )
+    }
+
+    private fun normalizeTemplateKey(raw: String): String =
+        raw.lowercase(trLocale)
+            .replace("ı", "i").replace("ğ", "g").replace("ü", "u")
+            .replace("ş", "s").replace("ö", "o").replace("ç", "c")
+            .replace(Regex("\\b(su|elektrik|dogalgaz|internet|telefon|tv|fatura|abonelik|as|ltd|sti|tic|san)\\b"), " ")
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+            .take(36)
+
+    private fun findMatchingTemplate(
+        rawMerchant: String,
+        lowerAll: String,
+        provider: String,
+        templates: List<LearnedScanTemplate>
+    ): LearnedScanTemplate? {
+        if (templates.isEmpty()) return null
+        val normProvider = normalizeTemplateKey(provider)
+        val normMerchant = normalizeTemplateKey(rawMerchant)
+        val normDoc = lowerAll.take(1500)
+            .replace("ı", "i").replace("ğ", "g").replace("ü", "u")
+            .replace("ş", "s").replace("ö", "o").replace("ç", "c")
+        return templates.maxByOrNull { t ->
+            val p = normalizeTemplateKey(t.provider.ifBlank { t.merchantPattern })
+            if (p.length < 2) return@maxByOrNull -1
+            when {
+                normProvider.isNotBlank() && normProvider == p -> 100 + t.hitCount
+                normMerchant.isNotBlank() && normMerchant == p -> 95 + t.hitCount
+                normMerchant.isNotBlank() && (normMerchant.contains(p) || p.contains(normMerchant)) && normMerchant.length >= 3 -> 80 + t.hitCount
+                Regex("""(?<![a-z0-9])${Regex.escape(p)}(?![a-z0-9])""").containsMatchIn(normDoc) -> 60 + t.hitCount
+                else -> -1
+            }
+        }?.takeIf { t ->
+            val p = normalizeTemplateKey(t.provider.ifBlank { t.merchantPattern })
+            p.length >= 2 && (
+                (normProvider.isNotBlank() && normProvider == p) ||
+                    (normMerchant.isNotBlank() && (normMerchant == p || (normMerchant.length >= 3 && (normMerchant.contains(p) || p.contains(normMerchant))))) ||
+                    Regex("""(?<![a-z0-9])${Regex.escape(p)}(?![a-z0-9])""").containsMatchIn(normDoc)
+                )
+        }
+    }
+
+    private fun findAnchorForAmount(lines: List<String>, targetAmount: Double): String {
+        val tol = maxOf(0.05, targetAmount * 0.005)
+        for (line in lines) {
+            val numbers = findPositiveAmounts(line)
+            if (numbers.any { abs(it - targetAmount) <= tol }) {
+                val anchor = extractLabelPrefix(line)
+                if (anchor.length in 3..42) return anchor
+            }
+        }
+        return ""
+    }
+
+    private fun findAnchorForToken(lines: List<String>, token: String): String {
+        val cleanTok = token.trim().uppercase(trLocale).replace(Regex("[^A-Z0-9]"), "")
+        if (cleanTok.length < 4) return ""
+        for (line in lines) {
+            val normLine = line.uppercase(trLocale).replace(Regex("[^A-Z0-9]"), "")
+            if (normLine.contains(cleanTok)) {
+                val idx = line.lowercase(trLocale).indexOf(token.trim().lowercase(trLocale).take(4))
+                val prefix = if (idx > 0) line.substring(0, idx) else line
+                val anchor = extractLabelPrefix(prefix)
+                if (anchor.length in 3..42) return anchor
+            }
+        }
+        return ""
+    }
+
+    private fun extractLabelPrefix(raw: String): String =
+        raw.lowercase(trLocale)
+            .replace(Regex("""\d[\d.,]*"""), " ")
+            .replace(Regex("""[:;*#=₺$€£%()/\[\]]+"""), " ")
+            .replace(Regex("""\b(tl|try|usd|eur|gbp|adet|kdv)\b"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+            .take(40)
+
+    private fun extractAmountByAnchor(lines: List<String>, anchor: String): Double {
+        val a = anchor.trim().lowercase(trLocale)
+        if (a.length < 3) return 0.0
+        for (i in lines.indices) {
+            val lower = lines[i].lowercase(trLocale)
+            if (lower.contains(a)) {
+                val sameLine = findPositiveAmounts(lines[i]).filter { it > 0.0 }
+                if (sameLine.isNotEmpty()) return sameLine.last()
+                val nextLine = lines.getOrNull(i + 1)?.let { findPositiveAmounts(it).filter { v -> v > 0.0 } }.orEmpty()
+                if (nextLine.isNotEmpty()) return nextLine.first()
+            }
+        }
+        return 0.0
+    }
+
+    private fun extractTokenByAnchor(lines: List<String>, anchor: String): String {
+        val a = anchor.trim().lowercase(trLocale)
+        if (a.length < 3) return ""
+        val tokenRegex = Regex("""[A-Za-z0-9][A-Za-z0-9\-/]{3,28}""")
+        for (i in lines.indices) {
+            val lower = lines[i].lowercase(trLocale)
+            val idx = lower.indexOf(a)
+            if (idx >= 0) {
+                val tail = lines[i].substring((idx + a.length).coerceAtMost(lines[i].length))
+                tokenRegex.findAll(tail).map { it.value.trim() }.firstOrNull { it.any(Char::isDigit) }?.let { return it }
+                val next = lines.getOrNull(i + 1).orEmpty()
+                tokenRegex.findAll(next).map { it.value.trim() }.firstOrNull { it.any(Char::isDigit) }?.let { return it }
+            }
+        }
+        return ""
+    }
+
     fun parseReceiptFromText(
         rawText: String,
         sourceHint: String = "",
-        customCategories: List<String> = emptyList()
+        customCategories: List<String> = emptyList(),
+        learnedTemplates: List<LearnedScanTemplate> = emptyList()
     ): Result<ParsedReceiptResult> {
         val cleanedText = rawText.replace("\r", "").trim()
         if (cleanedText.isBlank()) {
@@ -214,41 +375,72 @@ object LocalDocumentOcrParser {
         val lines = cleanedText.lines().map { it.trim() }.filter { it.isNotBlank() }
         val lowerAll = cleanedText.lowercase(trLocale)
 
-        // 1. Utility brand & category detection
+        // 1. Utility brand & category detection (enriched by online-learned templates)
         val rawMerchant = extractMerchant(lines, sourceHint)
         val detectedUtility = UtilityBrandCatalog.detectUtility(
             merchantOrTitle = rawMerchant,
             extraHint = cleanedText.take(2500)
         )
+        val matchedTemplate = findMatchingTemplate(
+            rawMerchant = rawMerchant,
+            lowerAll = lowerAll,
+            provider = detectedUtility?.provider.orEmpty(),
+            templates = learnedTemplates
+        )
         val guessedCategory = detectedUtility?.category
+            ?: matchedTemplate?.category?.takeIf { it.isNotBlank() }
             ?: guessCategory(lowerAll, customCategories)
         val isRegular = detectedUtility?.isRegular
+            ?: matchedTemplate?.isRegular
             ?: (guessedCategory in FinanceCategories.regularExpenses && guessedCategory != "Aile Gideri")
-        val provider = detectedUtility?.provider.orEmpty()
+        val provider = detectedUtility?.provider?.takeIf { it.isNotBlank() }
+            ?: matchedTemplate?.provider.orEmpty()
 
-        val cleanMerchant = if (detectedUtility != null && provider.isNotBlank() && rawMerchant.length > 36) {
-            "$provider $guessedCategory"
-        } else {
-            rawMerchant.ifBlank { if (provider.isNotBlank()) "$provider $guessedCategory" else "Fiş / Fatura" }
+        val cleanMerchant = when {
+            detectedUtility != null && provider.isNotBlank() -> "$provider $guessedCategory"
+            matchedTemplate != null && provider.isNotBlank() -> "$provider $guessedCategory"
+            matchedTemplate != null && matchedTemplate.displayMerchant.isNotBlank() -> matchedTemplate.displayMerchant
+            else -> rawMerchant.ifBlank { if (provider.isNotBlank()) "$provider $guessedCategory" else "Fiş / Fatura" }
         }
 
         // 2. Turkish VAT breakdown table summary (e.g., BİM e-Arşiv "%1. 595.80 *5.96 *601.76" + "%20 109.17 *21.83 *131.00")
         val vatTable = extractVatTableSummary(lines)
 
-        // 3. Total amount extraction (ignores İNDİRİM TOPLAMI, KDV MATRAH, negative discount lines; cross-checks payment lines & VAT table)
-        val totalAmount = extractTotalAmount(lines, vatTable)
+        // 3. Total amount extraction (prioritize learned-template anchor taught by online Gemini scan)
+        val baseTotalAmount = extractTotalAmount(lines, vatTable)
+        val anchoredTotal = matchedTemplate?.totalAnchor?.takeIf { it.isNotBlank() }
+            ?.let { extractAmountByAnchor(lines, it) }
+            ?.takeIf { it in 0.01..10_000_000.0 } ?: 0.0
+        val totalAmount = when {
+            anchoredTotal > 0.0 -> anchoredTotal
+            baseTotalAmount > 0.0 -> baseTotalAmount
+            else -> 0.0
+        }
 
-        // 4. VAT extraction (TOPKDV / TOPLAM KDV / VAT table sum + exact effective rate TOPKDV / (TOPLAM - TOPKDV) * 100)
-        val (vatRate, vatAmount) = extractVat(lines, totalAmount, vatTable)
+        // 4. VAT extraction (prioritize learned-template VAT anchor when plausible, else generic TOPKDV / table)
+        val (baseVatRate, baseVatAmount) = extractVat(lines, totalAmount, vatTable)
+        val anchoredVat = if (totalAmount > 0.0 && matchedTemplate?.vatAnchor?.isNotBlank() == true) {
+            extractAmountByAnchor(lines, matchedTemplate.vatAnchor).takeIf { it > 0.0 && it < totalAmount } ?: 0.0
+        } else 0.0
+        val useAnchoredVat = anchoredVat > 0.0 && (baseVatAmount <= 0.0 || anchoredVat != baseVatAmount)
+        val vatAmount = if (useAnchoredVat) anchoredVat else baseVatAmount
+        val vatRate = when {
+            useAnchoredVat && totalAmount > anchoredVat ->
+                Math.round((anchoredVat / (totalAmount - anchoredVat)) * 10000.0) / 100.0
+            else -> baseVatRate
+        }
 
         // 4. Currency (Turkish-aware: prevents OCR misreads of ₺ as £ / $ / €)
         val currency = detectReceiptCurrency(cleanedText, lowerAll, rawMerchant)
 
-        // 5. Invoice / Receipt number (supports 16-char GİB alphanumeric e-Arşiv IDs, ETTN UUID, and multi-line/short POS receipt numbers)
-        val invoiceNo = extractInvoiceNo(lines, cleanedText)
+        // 5. Invoice / Receipt number (supports 16-char GİB alphanumeric e-Arşiv IDs, ETTN UUID, and learned anchor)
+        val invoiceNo = extractInvoiceNo(lines, cleanedText).ifBlank {
+            matchedTemplate?.invoiceAnchor?.takeIf { it.isNotBlank() }?.let { extractTokenByAnchor(lines, it) }.orEmpty()
+        }
 
-        // 6. Card last 4 digits (prioritizes POS slip lines directly under "SATIŞ", "TEK POS", etc.)
+        // 6. Card last 4 digits (prioritizes POS slip lines directly under "SATIŞ", "TEK POS", etc., then learned card)
         val cardLast4 = extractCardLast4(lines, cleanedText)
+            .ifBlank { matchedTemplate?.defaultCardLast4.orEmpty() }
 
         // 7. Issue date (skipping "Son Ödeme Tarihi") and time
         val dateText = extractIssueDate(lines)
@@ -256,19 +448,32 @@ object LocalDocumentOcrParser {
 
         // 8. Utility metadata
         val consMatch = consumptionRegex.find(cleanedText)
-        val consAmount = consMatch?.groupValues?.getOrNull(1)?.let { parseFlexibleNumber(it) }?.takeIf { it > 0.0 }
-        val consUnitRaw = consMatch?.groupValues?.getOrNull(2).orEmpty()
-        val resolvedUnit = if (detectedUtility != null || consAmount != null || UtilityBrandCatalog.isUtilityCategory(guessedCategory)) {
-            UtilityBrandCatalog.normalizeUnit(consUnitRaw.ifBlank { detectedUtility?.defaultUnit }, guessedCategory)
+        val invConsMatch = if (consMatch == null) invertedConsumptionRegex.find(cleanedText) else null
+        val consAmount = when {
+            consMatch != null -> consMatch.groupValues.getOrNull(1)?.let { parseFlexibleNumber(it) }?.takeIf { it > 0.0 }
+            invConsMatch != null -> invConsMatch.groupValues.getOrNull(2)?.let { parseFlexibleNumber(it) }?.takeIf { it > 0.0 }
+            else -> null
+        }
+        val consUnitRaw = consMatch?.groupValues?.getOrNull(2)
+            ?: invConsMatch?.groupValues?.getOrNull(1)
+            ?: matchedTemplate?.consumptionUnit.orEmpty()
+        val isUtilityDoc = detectedUtility != null || UtilityBrandCatalog.isUtilityCategory(guessedCategory)
+        val resolvedUnit = if (isUtilityDoc || consAmount != null) {
+            UtilityBrandCatalog.normalizeUnit(
+                consUnitRaw.ifBlank { detectedUtility?.defaultUnit ?: matchedTemplate?.consumptionUnit },
+                guessedCategory
+            )
         } else {
             ""
         }
         val readingDays = readingDaysRegex.find(cleanedText)?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..366 }
-        val contractNo = contractNoRegex.find(cleanedText)?.groupValues?.getOrNull(1).orEmpty()
-        val installationNo = installationNoRegex.find(cleanedText)?.groupValues?.getOrNull(1).orEmpty()
+        val contractNo = extractContractNo(lines, cleanedText).ifBlank {
+            matchedTemplate?.contractAnchor?.takeIf { it.isNotBlank() }?.let { extractTokenByAnchor(lines, it) }.orEmpty()
+        }
+        val installationNo = extractInstallationNo(lines, cleanedText)
 
-        // 9. Itemized receipt line items with per-product VAT rates (e.g., %1 food, %20 bag, discounts)
-        val lineItems = extractLineItems(lines, totalAmount)
+        // 9. Itemized receipt/utility line items
+        val lineItems = extractLineItems(lines, totalAmount, isUtilityDoc = isUtilityDoc, category = guessedCategory)
 
         if (totalAmount <= 0.0 && invoiceNo.isBlank() && rawMerchant.isBlank()) {
             return Result.failure(IllegalStateException("Metinde tutar veya fiş bilgisi tespit edilemedi. Daha net bir belge deneyin."))
@@ -660,20 +865,48 @@ object LocalDocumentOcrParser {
         return protected.replace(Regex("""(\d)\s*([.,])\s*(\d{2})(?!\d|\s*[./-]\s*\d)"""), "$1$2$3")
     }
 
+    private fun parseCurrencyNumber(intOrGrouped: String, fracPart: String): Double {
+        val cleanedInt = intOrGrouped.replace(" ", "").trim()
+        if (cleanedInt.isBlank()) return 0.0
+        val normalized = when {
+            fracPart.isNotBlank() -> "${cleanedInt.replace(".", "").replace(",", "")}.$fracPart"
+            Regex("""^\d{1,3}(?:\.\d{3})+$""").matches(cleanedInt) -> cleanedInt.replace(".", "")
+            Regex("""^\d{1,3}(?:,\d{3})+$""").matches(cleanedInt) -> cleanedInt.replace(",", "")
+            else -> cleanedInt.replace(",", ".")
+        }
+        return normalized.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    }
+
     /**
      * Extracts positive monetary amounts while explicitly ignoring negative discount values
-     * such as "*-130,00" or "-130.00". Also tolerates OCR spaces around decimal separators.
+     * such as "*-130,00" or "-130.00". Also supports explicit currency-tagged integer or
+     * single-decimal utility bill values (e.g. "471 TL", "312.9 TL", "1.250 ₺") and OCR spaces.
      */
     private fun findPositiveAmounts(text: String): List<Double> {
         val normalized = normalizeSpacedDecimals(text)
-        return trAmountRegex.findAll(normalized).mapNotNull { m ->
-            val start = m.range.first
-            // Check preceding non-whitespace character for minus sign
-            var idx = start - 1
+        data class Found(val start: Int, val end: Int, val value: Double)
+        val results = mutableListOf<Found>()
+
+        fun isNegativeBefore(startIdx: Int): Boolean {
+            var idx = startIdx - 1
             while (idx >= 0 && normalized[idx] == ' ') idx--
-            if (idx >= 0 && (normalized[idx] == '-' || normalized[idx] == '−')) return@mapNotNull null
-            parseFlexibleNumber(m.value).takeIf { it > 0.0 }
-        }.toList()
+            return idx >= 0 && (normalized[idx] == '-' || normalized[idx] == '−')
+        }
+
+        trAmountRegex.findAll(normalized).forEach { m ->
+            if (isNegativeBefore(m.range.first)) return@forEach
+            val v = parseFlexibleNumber(m.value)
+            if (v > 0.0) results += Found(m.range.first, m.range.last, v)
+        }
+
+        currencyAmountRegex.findAll(normalized).forEach { m ->
+            val overlaps = results.any { m.range.first <= it.end && m.range.last >= it.start }
+            if (overlaps || isNegativeBefore(m.range.first)) return@forEach
+            val v = parseCurrencyNumber(m.groupValues[1], m.groupValues[2])
+            if (v > 0.0) results += Found(m.range.first, m.range.last, v)
+        }
+
+        return results.sortedBy { it.start }.map { it.value }
     }
 
     /**
@@ -749,11 +982,18 @@ object LocalDocumentOcrParser {
             normalized.contains("toplam kdv") ||
             normalized.contains("kdv toplam") ||
             normalized.contains("hesaplanan kdv") ||
+            normalized.contains("su kdv") ||
+            normalized.contains("atik su kdv") ||
+            normalized.contains("kdv(%") ||
+            normalized.contains("kdv (%") ||
             normalized.contains("indirim") ||
             normalized.contains("iskonto") ||
             normalized.contains("matrah") ||
             normalized.contains("para ustu") ||
             normalized.contains("nakit ustu") ||
+            normalized.contains("gecmis donem") ||
+            normalized.contains("teminat bedeli") ||
+            normalized.contains("birim fiyat") ||
             normalized.contains("puan") ||
             normalized.contains("hediye") ||
             normalized.contains("kazanc") ||
@@ -770,19 +1010,26 @@ object LocalDocumentOcrParser {
     }
 
     private fun extractTotalAmount(lines: List<String>, vatTable: VatTableSummary?): Double {
-        val highPriorityKeys = listOf(
+        val payableKeys = listOf(
             "odenecek kdv dahil tutar",
             "odenecek kdv dahil",
             "kdv dahil odenecek",
-            "kdv dahil toplam",
-            "kdv dahil tutar",
+            "toplam odenecek tutar",
+            "toplam odenecek",
             "odenecek tutar",
             "odenecek toplam",
+            "son odenecek",
             "genel toplam",
-            "toplam tutar",
-            "fatura tutari",
-            "satis toplami",
             "odenecek"
+        )
+        val periodTotalKeys = listOf(
+            "kdv dahil toplam",
+            "kdv dahil tutar",
+            "fatura toplam tutari",
+            "fatura tutari",
+            "donem tutari",
+            "toplam tutar",
+            "satis toplami"
         )
         val exactTotalKeys = listOf("toplam", "t0plam", "topiam", "top1am", "top:", "total")
         val paymentConfirmKeys = listOf(
@@ -792,13 +1039,15 @@ object LocalDocumentOcrParser {
 
         fun pickAmountNear(lineIdx: Int): Double? {
             // Handle tilted receipts where TOPKDV label is on the line immediately above TOPLAM
+            val lineNorm = normalizeTrForMatch(lines[lineIdx])
+            val isMultiColHeader = ("son odeme" in lineNorm || "tarih" in lineNorm) && "odenecek" in lineNorm
             val prevLine = lines.getOrNull(lineIdx - 1)
             val prevIsLabelOnlyVat = prevLine != null &&
                 findPositiveAmounts(prevLine).isEmpty() &&
                 isSummaryVatLabel(prevLine)
             val sameLineAmt = findPositiveAmounts(lines[lineIdx])
                 .filter { it in 0.01..10_000_000.0 }
-                .lastOrNull()
+                .let { if (isMultiColHeader) it.firstOrNull() else it.lastOrNull() }
             if (sameLineAmt != null) {
                 if (prevIsLabelOnlyVat) {
                     // Right-column shifted down: "TOPKDV" / "TOPLAM *14,32" / "*418,50"
@@ -824,7 +1073,11 @@ object LocalDocumentOcrParser {
                         // First amount belongs to the preceding label-only TOPKDV row; continue to TOPLAM's amount
                         continue
                     }
-                    return if (prevIsLabelOnlyVat) amts.maxOrNull() else amts.lastOrNull()
+                    return when {
+                        prevIsLabelOnlyVat -> amts.maxOrNull()
+                        isMultiColHeader -> amts.firstOrNull()
+                        else -> amts.lastOrNull()
+                    }
                 }
             }
             return null
@@ -863,7 +1116,8 @@ object LocalDocumentOcrParser {
             }
         }
 
-        val candidate = searchByKeys(highPriorityKeys)
+        val candidate = searchByKeys(payableKeys)
+            ?: searchByKeys(periodTotalKeys)
             ?: searchByKeys(exactTotalKeys)
             ?: paymentAmounts.lastOrNull()
             ?: vatTable?.totalWithVatSum
@@ -1012,12 +1266,107 @@ object LocalDocumentOcrParser {
         return extractLineItems(lines, totalAmount)
     }
 
+    private fun extractUtilityLineItems(
+        lines: List<String>,
+        totalAmount: Double,
+        category: String
+    ): List<ReceiptLineItem> {
+        val chargeKeywords = listOf(
+            "su bedeli", "atik su bedeli", "ctv", "enerji tuketim", "dagitim bedeli",
+            "dogalgaz tuketim", "tuketim bedeli", "aktif enerji", "sistem kullanim",
+            "abonelik ucreti", "paket ucreti", "tarife ucreti", "hizmet bedeli",
+            "belediye tuketim", "btv", "otv", "oiv", "trt payi", "enerji fonu",
+            "insani su hakki", "devlet destegi", "hazine destegi", "on kusurat",
+            "bakim bedeli", "ek hizmet", "modem kira", "cihaz taksit"
+        )
+        val skipKeywords = listOf(
+            "birim fiyat", "gecmis donem", "teminat bedeli", "donem tutari",
+            "odenecek tutar", "fatura tutari", "genel toplam", "su kdv",
+            "atik su kdv", "kdv(%", "kdv (%", "kdv tutar", "hesaplanan kdv",
+            "toplam kdv", "topkdv", "sayac", "ilk okuma", "son okuma"
+        )
+        val items = mutableListOf<ReceiptLineItem>()
+        val seenKeys = mutableSetOf<String>()
+        for (rawLine in lines) {
+            val line = rawLine.trim()
+            val norm = normalizeTrForMatch(line)
+            if (skipKeywords.any { it in norm }) continue
+            val matchedKw = chargeKeywords.firstOrNull { kw -> norm.contains(kw) } ?: continue
+            val normLine = normalizeSpacedDecimals(line)
+            val currMatch = currencyAmountRegex.find(normLine)
+            val decMatch = if (currMatch == null) trAmountRegex.find(normLine) else null
+            val matchRange = currMatch?.range ?: decMatch?.range
+            val parsedAmt = when {
+                currMatch != null -> {
+                    var k = currMatch.range.first - 1
+                    while (k >= 0 && normLine[k] == ' ') k--
+                    val neg = k >= 0 && (normLine[k] == '-' || normLine[k] == '−')
+                    val v = parseCurrencyNumber(currMatch.groupValues[1], currMatch.groupValues[2])
+                    if (neg) -v else v
+                }
+                decMatch != null -> {
+                    var k = decMatch.range.first - 1
+                    while (k >= 0 && normLine[k] == ' ') k--
+                    val neg = k >= 0 && (normLine[k] == '-' || normLine[k] == '−')
+                    val v = parseFlexibleNumber(decMatch.value)
+                    if (neg) -v else v
+                }
+                else -> continue
+            }
+            if (abs(parsedAmt) <= 0.001) continue
+            if (totalAmount > 0.0 && abs(parsedAmt) > totalAmount * 1.5) continue
+
+            val isDiscount = parsedAmt < 0.0 ||
+                "ind." in norm || "indirim" in norm || "destegi" in norm || "iade" in norm
+            val signedTotal = if (isDiscount && parsedAmt > 0.0) -parsedAmt else parsedAmt
+            val rawLabel = (matchRange?.let { normLine.substring(0, it.first) } ?: line)
+                .replace(Regex("""\s{2,}.*$"""), "")
+                .replace(Regex("""[:\-–—•·\s]+$"""), "")
+                .trim()
+            val cleanName = rawLabel.ifBlank { matchedKw.replaceFirstChar { it.titlecase(trLocale) } }.take(80)
+            val dedupKey = "${normalizeTrForMatch(cleanName)}|${Math.round(signedTotal * 100.0)}"
+            if (!seenKeys.add(dedupKey)) continue
+
+            val itemVatRate = when {
+                category == "Su" && "atik su" in norm -> 10.0
+                category == "Su" && "su bedeli" in norm -> 1.0
+                "ctv" in norm || "on kusurat" in norm || isDiscount -> 0.0
+                else -> 0.0
+            }
+            val itemVatAmt = if (itemVatRate > 0.0 && signedTotal > 0.0) {
+                Math.round((signedTotal * itemVatRate / (100.0 + itemVatRate)) * 100.0) / 100.0
+            } else 0.0
+
+            items += ReceiptLineItem(
+                id = "li_u_${items.size + 1}_${cleanName.hashCode().toUInt()}",
+                name = cleanName,
+                quantity = 1.0,
+                unit = if (isDiscount) "İndirim" else "Kalem",
+                unitPrice = Math.round(signedTotal * 100.0) / 100.0,
+                totalPrice = Math.round(signedTotal * 100.0) / 100.0,
+                vatRate = itemVatRate,
+                vatAmount = itemVatAmt
+            )
+        }
+        return items.take(30)
+    }
+
     /**
      * Parses itemized Turkish market receipt & e-Arşiv product rows along with their individual VAT rates.
-     * Supports Hakmar & BİM layouts where the "qty unit x unitPrice" multiplier row appears immediately ABOVE the product line.
+     * Supports Hakmar & BİM layouts where the "qty unit x unitPrice" multiplier row appears immediately ABOVE the product line,
+     * and Turkish utility bills (İSKİ, İGDAŞ, BEDAŞ, Enerjisa, etc.).
      */
-    private fun extractLineItems(lines: List<String>, totalAmount: Double): List<ReceiptLineItem> {
+    private fun extractLineItems(
+        lines: List<String>,
+        totalAmount: Double,
+        isUtilityDoc: Boolean = false,
+        category: String = ""
+    ): List<ReceiptLineItem> {
         if (lines.isEmpty()) return emptyList()
+        if (isUtilityDoc) {
+            val utilItems = extractUtilityLineItems(lines, totalAmount, category)
+            if (utilItems.isNotEmpty()) return utilItems
+        }
         val validVatRates = setOf(0, 1, 8, 10, 18, 20)
         val qtyLineRegex = Regex(
             """^\s*(\d+(?:[.,]\d{1,3})?)\s*(kg|ad\.?|adet|lt|l|gr|g|pkt|paket)\s*[x×*]\s*(\d+(?:[.,]\d{1,3})?)(?:\s*(?:tl|try)[/\s]*(?:kg|ad|adet|lt|l|gr|g|pkt|paket)?)?""",
@@ -1027,6 +1376,9 @@ object LocalDocumentOcrParser {
         val vatPctRegex = Regex("""(?:[Pp][Ee]\s*)?%\s*(\d{1,2})\.?|\b(\d{1,2})\.?\s*%""")
         val headerSkipRegex = Regex(
             """(?i)\b(v\.?d\.?m?|vkn|tckn|mersis|ettn|s[iı]ra\s*no|fi[şs]\s*no|fatura\s*no|tarih|saat|t[uü]ketici|e-?ar[şs]iv|e-?fatura|mah\.|cad\.|sok\.|bulv\.|tel:|fax:|www\.|http|magazacilik|a\.?[şs]\.?|ltd\.?)\b"""
+        )
+        val taxLineSkipRegex = Regex(
+            """(?i)(?:^|\s)(?:su\s*kdv|at[ıi]k\s*su\s*kdv|kdv\s*\(|kdv\s*tutar|kdv\s*oran|hesaplanan\s*kdv|ge[çc]mi[şs]\s*d[öo]nem|teminat\s*bedel|d[öo]nem\s*tutar|[öo]denecek\s*tutar|birim\s*fiyat)"""
         )
         val footerStopRegex = Regex(
             """(?i)\b(kredi\s*kart|banka\s*kredi|nakit|para\s*[uü]st[uü]|indirim\s*toplam|iskonto\s*toplam|garanti|akbank|yap[iı]\s*kredi|i[şs]\s*bank|ziraat|onay\s*kodu|ref\.?\s*no|ek[uü]\s*no|z\s*no|kasa:|kasiyer|terminal\s*id|batch\s*no|pos:)\b"""
@@ -1056,6 +1408,8 @@ object LocalDocumentOcrParser {
                 pendingUnitPrice = null
                 continue
             }
+
+            if (taxLineSkipRegex.containsMatchIn(line)) continue
 
             // Capture quantity/weight multiplier row (e.g., "0.690 KG x 39,95 TL/KG" or "2 ad X 1.00")
             val qMatch = qtyLineRegex.find(line)
@@ -1183,8 +1537,16 @@ object LocalDocumentOcrParser {
             val cleaned = percentTokenRegex.replace(text, " ")
             // Turkish max legal VAT is 20%, which is 20/120 = 16.67% of a VAT-inclusive total.
             val maxAllowed = if (totalAmount > 0.0) maxOf(totalAmount * 0.20, 0.50) else 1_000_000.0
-            val candidates = findPositiveAmounts(cleaned)
-                .filter { totalAmount <= 0.0 || (it <= maxAllowed && it < totalAmount) }
+            val currencyCandidates = currencyAmountRegex.findAll(normalizeSpacedDecimals(cleaned))
+                .map { parseCurrencyNumber(it.groupValues[1], it.groupValues[2]) }
+                .filter { it > 0.0 && (totalAmount <= 0.0 || (it <= maxAllowed && it < totalAmount)) }
+                .toList()
+            val candidates = if (currencyCandidates.isNotEmpty()) {
+                currencyCandidates
+            } else {
+                findPositiveAmounts(cleaned)
+                    .filter { totalAmount <= 0.0 || (it <= maxAllowed && it < totalAmount) }
+            }
             val hasZero = Regex("""(?<![\d-])0[.,]00(?!\d)""").containsMatchIn(cleaned)
             val picked = if (preferFirst) candidates.firstOrNull() else candidates.lastOrNull()
             return picked ?: if (hasZero) 0.0 else null
@@ -1314,7 +1676,7 @@ object LocalDocumentOcrParser {
             summedPerRateVat > 0.0 -> summedPerRateVat
             else -> otherVatAmount
         }
-        val fromExplicitSummary = (summaryVatAmount > 0.0 || tableVatAmount > 0.0)
+        val fromExplicitSummary = (summaryVatAmount > 0.0 || tableVatAmount > 0.0 || summedPerRateVat > 0.0)
         val distinctRates = (if (vatSummaryRates.isNotEmpty()) vatSummaryRates else explicitRates).distinct()
 
         // Always derive exact effective VAT rate from total VAT paid and receipt total: TOPKDV / (TOPLAM - TOPKDV) * 100
@@ -1369,22 +1731,75 @@ object LocalDocumentOcrParser {
         // 1. High-confidence 16-char Turkish GİB e-Arşiv / e-Fatura ID (e.g., T122026158976082, GIB2026000001234)
         gibInvoiceRegex.find(cleanedText.uppercase(Locale.ROOT))?.groupValues?.getOrNull(1)?.let { return it }
 
-        // 2. Explicit labeled line (Fatura No:, Fiş No:, Belge No:, ETTN:, etc.)
+        // 2. Explicit labeled line (Fatura No:, Fiş No:, Belge No:, ETTN:, Fatura Numarası 3227283268, etc.)
         for (i in lines.indices) {
             val line = lines[i]
             invoiceLabelRegex.find(line)?.groupValues?.getOrNull(1)?.takeIf(::isValidCode)?.let { return it.trim() }
             invoiceLabelSpaceRegex.find(line)?.groupValues?.getOrNull(1)?.takeIf(::isValidCode)?.let { return it.trim() }
-            // Check next line if OCR split the label and value across rows
+            Regex("""(?i)fatura\s+numaras[ıiİ]\s+([A-Z0-9][A-Z0-9\-/]{3,35})""")
+                .find(line)?.groupValues?.getOrNull(1)?.takeIf(::isValidCode)?.let { return it.trim() }
+            // Check next line if OCR split the label and value across rows (including multi-column "Sözleşme Numarası  Fatura Numarası")
+            val normLine = normalizeTrForMatch(line)
             if (invoiceLabelKeywordOnlyRegex.containsMatchIn(line)) {
                 val nextLine = lines.getOrNull(i + 1)?.trim().orEmpty()
-                val firstToken = nextLine.split(Regex("""\s+""")).firstOrNull().orEmpty()
-                if (isValidCode(firstToken)) return firstToken.trim()
+                val hasPrecedingColumn = listOf("sozlesme", "abone", "tesisat", "hesap")
+                    .any { kw ->
+                        val kwIdx = normLine.indexOf(kw)
+                        val fatIdx = normLine.indexOf("fatura")
+                        kwIdx >= 0 && fatIdx > kwIdx
+                    }
+                val tokens = nextLine.split(Regex("""\s+""")).filter { it.isNotBlank() }
+                val picked = if (hasPrecedingColumn && tokens.size >= 2) {
+                    tokens.lastOrNull { it.length >= 6 && isValidCode(it) }
+                        ?: tokens.lastOrNull(::isValidCode)
+                } else {
+                    tokens.firstOrNull(::isValidCode)
+                }
+                if (!picked.isNullOrBlank()) return picked.trim()
                 gibInvoiceRegex.find(nextLine.uppercase(Locale.ROOT))?.groupValues?.getOrNull(1)?.let { return it }
             }
         }
 
         // 3. Fallback: ETTN UUID anywhere in document
         uuidEttnRegex.find(cleanedText)?.groupValues?.getOrNull(1)?.let { return it }
+        return ""
+    }
+
+    private fun extractContractNo(lines: List<String>, cleanedText: String): String {
+        contractNoRegex.find(cleanedText)?.groupValues?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.any(Char::isDigit) }
+            ?.let { return it }
+        for (i in lines.indices) {
+            val n = normalizeTrForMatch(lines[i])
+            if ("sozlesme numaras" in n || "sozlesme no" in n) {
+                val next = lines.getOrNull(i + 1)?.trim().orEmpty()
+                if (next.isNotBlank()) {
+                    // Handle formats like "AL 65186284 9  3227283268"
+                    val multiColMatch = Regex("""^\s*([A-Z]{1,3}\s+\d{5,12}(?:\s+\d)?|\d{6,16})""").find(next)
+                    if (multiColMatch != null) return multiColMatch.groupValues[1].trim()
+                }
+            }
+        }
+        return ""
+    }
+
+    private fun extractInstallationNo(lines: List<String>, cleanedText: String): String {
+        installationNoRegex.find(cleanedText)?.groupValues?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.any(Char::isDigit) }
+            ?.let { return it }
+        for (i in lines.indices) {
+            val n = normalizeTrForMatch(lines[i])
+            if ("sayac seri no" in n || "sayac no" in n) {
+                // Next 1-2 lines: "İlk Okuma  07/11/2026  488 / 11  19846557  261320"
+                for (offset in 1..2) {
+                    val row = lines.getOrNull(i + offset) ?: break
+                    val longDigits = Regex("""\b(\d{7,12})\b""").find(row)?.groupValues?.getOrNull(1)
+                    if (!longDigits.isNullOrBlank()) return longDigits
+                }
+            }
+        }
         return ""
     }
 

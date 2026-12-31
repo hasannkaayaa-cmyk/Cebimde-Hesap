@@ -3,8 +3,6 @@ package com.example.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
@@ -18,15 +16,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -50,7 +45,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
-import com.example.data.ApkDownloadState
 import com.example.data.AppReleaseInfo
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateChecker
@@ -58,7 +52,6 @@ import com.example.model.AppLanguage
 import com.example.model.FinanceFormatters
 import com.example.ui.i18n.LocalAppLanguage
 import kotlinx.coroutines.launch
-import java.io.File
 
 private fun openHttpsInBrowser(
     context: Context,
@@ -136,75 +129,11 @@ internal fun AppUpdatesSettingsSubSection(
     var urlInput by remember(savedUrl) { mutableStateOf(savedUrl) }
     var isChecking by remember { mutableStateOf(false) }
     var checkResult by remember { mutableStateOf<AppUpdateCheckResult?>(null) }
-    var downloadState by remember { mutableStateOf<ApkDownloadState>(ApkDownloadState.Idle) }
-    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
     var showGuide by remember { mutableStateOf(false) }
 
     val currentVersionName = BuildConfig.VERSION_NAME
     val currentVersionCode = BuildConfig.VERSION_CODE
     val safeInputUrl = remember(urlInput) { AppUpdateChecker.normalizeHttpsUrl(urlInput) }
-
-    val unknownSourcesLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        val file = pendingInstallFile
-        if (file != null && file.exists()) {
-            if (AppUpdateChecker.canInstallPackages(context)) {
-                downloadState = ApkDownloadState.ReadyToInstall(file, "", needsPermission = false)
-                AppUpdateChecker.launchApkInstaller(context, file).onFailure { err ->
-                    onShowMessage(err.localizedMessage ?: if (isEn) "Install failed." else "Kurulum başlatılamadı.")
-                }
-            } else {
-                onShowMessage(
-                    if (isEn) "Allow 'Install unknown apps' to finish updating."
-                    else "Güncelleme için 'Bilinmeyen uygulamaları yükle' iznini açmanız gerekiyor."
-                )
-            }
-        }
-    }
-
-    val triggerInstall: (File) -> Unit = { apkFile ->
-        if (!AppUpdateChecker.canInstallPackages(context)) {
-            pendingInstallFile = apkFile
-            runCatching {
-                unknownSourcesLauncher.launch(AppUpdateChecker.unknownSourcesSettingsIntent(context))
-            }.onFailure {
-                onShowMessage(
-                    if (isEn) "Please enable 'Install unknown apps' in Android settings."
-                    else "Lütfen Android ayarlarından 'Bilinmeyen uygulamaları yükle' iznini açın."
-                )
-            }
-        } else {
-            AppUpdateChecker.launchApkInstaller(context, apkFile).onFailure { err ->
-                onShowMessage(err.localizedMessage ?: if (isEn) "Install failed." else "Kurulum başlatılamadı.")
-            }
-        }
-    }
-
-    val startDownloadAndInstall: (String, String, String) -> Unit = { url, versionLabel, sha256 ->
-        if (downloadState !is ApkDownloadState.Downloading) {
-            downloadState = ApkDownloadState.Downloading(0L, -1L)
-            scope.launch {
-                val result = AppUpdateChecker.downloadApk(
-                    context = context,
-                    rawUrl = url,
-                    versionLabel = versionLabel,
-                    expectedSha256 = sha256
-                ) { progress ->
-                    downloadState = progress
-                }
-                downloadState = result
-                if (result is ApkDownloadState.ReadyToInstall) {
-                    pendingInstallFile = result.apkFile
-                    if (!result.needsPermission) {
-                        AppUpdateChecker.launchApkInstaller(context, result.apkFile).onFailure { err ->
-                            onShowMessage(err.localizedMessage ?: if (isEn) "Install failed." else "Kurulum başlatılamadı.")
-                        }
-                    }
-                }
-            }
-        }
-    }
 
     SettingsSubSectionCard(
         title = if (isEn) "App Updates" else "Uygulama Güncellemeleri",
@@ -219,9 +148,9 @@ internal fun AppUpdatesSettingsSubSection(
     ) {
         Text(
             text = if (isEn) {
-                "Enter a GitHub Releases URL, JSON release manifest, or direct .apk HTTPS link to check, download, and install updates inside the app."
+                "Enter a GitHub Releases URL, JSON release manifest, or direct download link (https://) to automatically check for updates and open the download page in your browser."
             } else {
-                "Yeni sürümleri uygulama içinden otomatik kontrol edip APK olarak indirip kurmak için GitHub Releases bağlantısı, JSON sürüm adresi veya doğrudan .apk linki (https://) girin."
+                "Yeni sürümleri otomatik kontrol edip tarayıcı üzerinden indirmek için GitHub Releases bağlantısı, JSON sürüm adresi veya doğrudan indirme bağlantısı (https://) girin."
             },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -261,7 +190,6 @@ internal fun AppUpdatesSettingsSubSection(
             }
         }
 
-        // Auto-check toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -330,13 +258,12 @@ internal fun AppUpdatesSettingsSubSection(
                 Text(if (isEn) "Save" else "Kaydet", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Button(
-                enabled = !isChecking && urlInput.isNotBlank() && downloadState !is ApkDownloadState.Downloading,
+                enabled = !isChecking && urlInput.isNotBlank(),
                 onClick = {
                     val target = urlInput.trim()
                     onSaveUrl(target)
                     isChecking = true
                     checkResult = null
-                    downloadState = ApkDownloadState.Idle
                     scope.launch {
                         val res = AppUpdateChecker.checkForUpdates(
                             rawUrl = target,
@@ -371,14 +298,6 @@ internal fun AppUpdatesSettingsSubSection(
             }
         }
 
-        // Download progress / ready / error panel
-        ApkDownloadStatusPanel(
-            state = downloadState,
-            isEn = isEn,
-            onInstallClick = triggerInstall
-        )
-
-        // Check result status card
         when (val result = checkResult) {
             is AppUpdateCheckResult.UpdateAvailable -> {
                 Surface(
@@ -408,32 +327,11 @@ internal fun AppUpdatesSettingsSubSection(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                        val directApk = AppUpdateChecker.isDirectApkUrl(result.release.downloadUrl)
-                        if (directApk) {
-                            Button(
-                                enabled = downloadState !is ApkDownloadState.Downloading,
-                                onClick = {
-                                    startDownloadAndInstall(
-                                        result.release.downloadUrl,
-                                        result.release.versionName,
-                                        result.release.sha256
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("app_update_download_install_button")
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text(if (isEn) "Download & Install APK" else "İndir ve Kur (APK)")
-                            }
-                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
+                            Button(
                                 onClick = { openHttpsInBrowser(context, result.release.downloadUrl, isEn, onShowMessage) },
                                 modifier = Modifier
                                     .weight(1.25f)
@@ -443,7 +341,7 @@ internal fun AppUpdatesSettingsSubSection(
                                 Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.size(6.dp))
                                 Text(
-                                    if (isEn) "Open in Browser" else "Tarayıcıda Aç",
+                                    if (isEn) "Open Download" else "İndirme Sayfasını Aç",
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -494,30 +392,16 @@ internal fun AppUpdatesSettingsSubSection(
                     ) {
                         Text(
                             text = if (result.isApkFile) {
-                                if (isEn) "Direct APK link detected. You can download and install it directly inside the app."
-                                else "Doğrudan APK bağlantısı algılandı. Uygulama içinden indirip kurabilirsiniz."
+                                if (isEn) "Direct APK link detected. Tap below to download it in your browser."
+                                else "Doğrudan APK bağlantısı algılandı. Tarayıcıda indirerek kurulumu tamamlayabilirsiniz."
                             } else {
                                 if (isEn) "This link is a web download page (no JSON version info found). You can open it in your browser."
                                 else "Bu bağlantı doğrudan bir indirme sayfası (JSON sürüm bilgisi yok). Tarayıcıda açarak güncel dosyayı indirebilirsiniz."
                             },
                             style = MaterialTheme.typography.bodySmall
                         )
-                        if (result.isApkFile) {
-                            Button(
-                                enabled = downloadState !is ApkDownloadState.Downloading,
-                                onClick = { startDownloadAndInstall(result.url, "latest", "") },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .testTag("app_update_direct_apk_install_button")
-                            ) {
-                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.size(6.dp))
-                                Text(if (isEn) "Download & Install APK" else "İndir ve Kur (APK)")
-                            }
-                        }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
+                            Button(
                                 onClick = { openHttpsInBrowser(context, result.url, isEn, onShowMessage) },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                             ) {
@@ -609,104 +493,15 @@ internal fun AppUpdatesSettingsSubSection(
             ) {
                 Text(
                     text = if (isEn) {
-                        "1) Upload your new APK to GitHub Releases (or HTTPS server).\n2) Paste the Releases URL or a JSON file containing {\"versionCode\": 71, \"versionName\": \"71.0\", \"downloadUrl\": \"https://.../app.apk\", \"sha256\": \"...\"}.\n3) Sign with the same keystore so Android updates over the existing app without losing data."
+                        "1) Upload your new APK to GitHub Releases or a trusted HTTPS page.\n2) Paste the Releases URL or a JSON file containing {\"versionCode\": 73, \"versionName\": \"73.0\", \"downloadUrl\": \"https://...\"}.\n3) Users will get an automatic update prompt and can open the link in their browser."
                     } else {
-                        "1) Yeni APK'yı GitHub Releases'a veya güvenli HTTPS sunucusuna yükleyin.\n2) Releases bağlantısını ya da şu formatta JSON adresini girin: {\"versionCode\": 71, \"versionName\": \"71.0\", \"downloadUrl\": \"https://.../app.apk\", \"sha256\": \"...\"}.\n3) Verilerin silinmeden üstüne kurulması için aynı imza anahtarıyla üretilmiş APK kullanın."
+                        "1) Yeni APK'yı GitHub Releases'a veya güvenli HTTPS adresine yükleyin.\n2) Releases bağlantısını ya da şu formatta JSON adresini girin: {\"versionCode\": 73, \"versionName\": \"73.0\", \"downloadUrl\": \"https://...\"}.\n3) Yeni sürüm bulunduğunda açılışta bildirim penceresi çıkar ve indirme sayfası tarayıcıda açılır."
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(10.dp)
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun ApkDownloadStatusPanel(
-    state: ApkDownloadState,
-    isEn: Boolean,
-    onInstallClick: (File) -> Unit
-) {
-    when (state) {
-        ApkDownloadState.Idle -> Unit
-        is ApkDownloadState.Downloading -> {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val progressText = if (state.totalBytes > 0L) {
-                        val pct = ((state.bytesRead * 100L) / state.totalBytes).coerceIn(0L, 100L)
-                        "${AppUpdateChecker.formatBytes(state.bytesRead)} / ${AppUpdateChecker.formatBytes(state.totalBytes)} (%$pct)"
-                    } else {
-                        AppUpdateChecker.formatBytes(state.bytesRead)
-                    }
-                    Text(
-                        text = if (isEn) "Downloading APK... $progressText" else "APK indiriliyor... $progressText",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    val p = state.progress
-                    if (p != null) {
-                        LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-            }
-        }
-        is ApkDownloadState.ReadyToInstall -> {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = Color(0xFF059669).copy(alpha = 0.14f),
-                border = BorderStroke(1.dp, Color(0xFF059669).copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (state.needsPermission) {
-                            if (isEn) "APK downloaded. Allow 'Install unknown apps' to start installation."
-                            else "APK indirildi. Kurulumu başlatmak için 'Bilinmeyen uygulamaları yükle' iznini açın."
-                        } else {
-                            if (isEn) "APK ready to install." else "APK kuruluma hazır."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Button(
-                        onClick = { onInstallClick(state.apkFile) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("app_update_retry_install_button")
-                    ) {
-                        Icon(Icons.Rounded.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.size(6.dp))
-                        Text(
-                            if (state.needsPermission) {
-                                if (isEn) "Allow & Install" else "İzni Aç ve Kur"
-                            } else {
-                                if (isEn) "Start Installation" else "Kurulumu Başlat"
-                            }
-                        )
-                    }
-                }
-            }
-        }
-        is ApkDownloadState.Failed -> {
-            Text(
-                text = if (isEn) state.messageEn else state.messageTr,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error
-            )
         }
     }
 }
@@ -720,44 +515,9 @@ internal fun AppUpdateAvailableDialog(
 ) {
     val context = LocalContext.current
     val isEn = LocalAppLanguage.current == AppLanguage.EN
-    val scope = rememberCoroutineScope()
-    var downloadState by remember { mutableStateOf<ApkDownloadState>(ApkDownloadState.Idle) }
-    var pendingInstallFile by remember { mutableStateOf<File?>(null) }
-
-    val unknownSourcesLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) {
-        val file = pendingInstallFile
-        if (file != null && file.exists() && AppUpdateChecker.canInstallPackages(context)) {
-            downloadState = ApkDownloadState.ReadyToInstall(file, release.versionName, needsPermission = false)
-            AppUpdateChecker.launchApkInstaller(context, file).onFailure { err ->
-                onShowMessage(err.localizedMessage ?: if (isEn) "Install failed." else "Kurulum başlatılamadı.")
-            }
-        }
-    }
-
-    val triggerInstall: (File) -> Unit = { apkFile ->
-        if (!AppUpdateChecker.canInstallPackages(context)) {
-            pendingInstallFile = apkFile
-            runCatching {
-                unknownSourcesLauncher.launch(AppUpdateChecker.unknownSourcesSettingsIntent(context))
-            }.onFailure {
-                onShowMessage(
-                    if (isEn) "Please enable 'Install unknown apps' in settings."
-                    else "Lütfen ayarlardan 'Bilinmeyen uygulamaları yükle' iznini açın."
-                )
-            }
-        } else {
-            AppUpdateChecker.launchApkInstaller(context, apkFile).onFailure { err ->
-                onShowMessage(err.localizedMessage ?: if (isEn) "Install failed." else "Kurulum başlatılamadı.")
-            }
-        }
-    }
-
-    val isDirectApk = remember(release.downloadUrl) { AppUpdateChecker.isDirectApkUrl(release.downloadUrl) }
 
     AlertDialog(
-        onDismissRequest = { if (downloadState !is ApkDownloadState.Downloading) onDismiss() },
+        onDismissRequest = onDismiss,
         icon = { Icon(Icons.Rounded.SystemUpdate, contentDescription = null, tint = Color(0xFF059669)) },
         title = {
             Text(
@@ -782,57 +542,23 @@ internal fun AppUpdateAvailableDialog(
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
-                ApkDownloadStatusPanel(
-                    state = downloadState,
-                    isEn = isEn,
-                    onInstallClick = triggerInstall
-                )
             }
         },
         confirmButton = {
-            if (isDirectApk) {
-                Button(
-                    enabled = downloadState !is ApkDownloadState.Downloading,
-                    onClick = {
-                        downloadState = ApkDownloadState.Downloading(0L, -1L)
-                        scope.launch {
-                            val result = AppUpdateChecker.downloadApk(
-                                context = context,
-                                rawUrl = release.downloadUrl,
-                                versionLabel = release.versionName,
-                                expectedSha256 = release.sha256
-                            ) { progress ->
-                                downloadState = progress
-                            }
-                            downloadState = result
-                            if (result is ApkDownloadState.ReadyToInstall) {
-                                pendingInstallFile = result.apkFile
-                                if (!result.needsPermission) {
-                                    AppUpdateChecker.launchApkInstaller(context, result.apkFile)
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.testTag("startup_update_download_button")
-                ) {
-                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(if (isEn) "Download & Install" else "İndir ve Kur")
-                }
-            } else {
-                Button(
-                    onClick = { openHttpsInBrowser(context, release.downloadUrl, isEn, onShowMessage) },
-                    modifier = Modifier.testTag("startup_update_open_browser_button")
-                ) {
-                    Text(if (isEn) "Open Download" else "İndirme Sayfasını Aç")
-                }
+            Button(
+                onClick = {
+                    openHttpsInBrowser(context, release.downloadUrl, isEn, onShowMessage)
+                    onDismiss()
+                },
+                modifier = Modifier.testTag("startup_update_open_browser_button")
+            ) {
+                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.size(6.dp))
+                Text(if (isEn) "Open Download" else "İndirme Sayfasını Aç")
             }
         },
         dismissButton = {
-            TextButton(
-                enabled = downloadState !is ApkDownloadState.Downloading,
-                onClick = onDismiss
-            ) {
+            TextButton(onClick = onDismiss) {
                 Text(if (isEn) "Later" else "Daha Sonra")
             }
         }
